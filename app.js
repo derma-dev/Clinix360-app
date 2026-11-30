@@ -2045,9 +2045,54 @@ async function submitFeedback() {
   }).catch(() => {}); // silent fail — DB record already saved
 }
 
+// S2b: each branch's lead-alert WhatsApp lives in chatbot_config.branch_whatsapp,
+// keyed by branch name, as '91' + 10 digits (what pushLead sends to).
+let branchWhatsApp = {};
+
+// Whatever was typed → '91' + 10 digits; '' when blank (no alerts for that branch);
+// null when it isn't an Indian mobile. A pasted +91 / 91 / 0 in front is dropped.
+function normalizeBranchWhatsApp(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  let d = raw.replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? '91' + d : null;
+}
+
+const fmtBranchWhatsApp = n => `+91 ${n.slice(2, 7)} ${n.slice(7)}`;
+
+// Read-modify-write on the freshest stored config (like approveKbCandidate), so a
+// save here never undoes another edit. A rename moves the number to the new name.
+// No numbers left → the key goes, so pushLead skips quietly instead of emailing.
+async function saveBranchWhatsApp(oldName, name, wa) {
+  const { data, error: readErr } = await db.from('settings').select('value').eq('key', 'chatbot_config').maybeSingle();
+  if (readErr) return readErr;
+  const fresh = mergeChatbotConfig(data?.value ? JSON.parse(data.value) : null);
+  const map = { ...(fresh.branch_whatsapp || {}) };
+  const before = JSON.stringify(map);
+  if (oldName) delete map[oldName];
+  if (wa) map[name] = wa; else delete map[name];
+  if (JSON.stringify(map) === before) return null;
+  if (Object.keys(map).length) fresh.branch_whatsapp = map; else delete fresh.branch_whatsapp;
+  const { error } = await db.from('settings').upsert(
+    { key: 'chatbot_config', value: JSON.stringify(fresh) }, { onConflict: 'key' });
+  if (error) return error;
+  // Keep the Settings form's copy in sync, so its Save doesn't write the old numbers back.
+  if (state.chatbotConfig) {
+    if (fresh.branch_whatsapp) state.chatbotConfig.branch_whatsapp = fresh.branch_whatsapp;
+    else delete state.chatbotConfig.branch_whatsapp;
+  }
+  return null;
+}
+
 async function loadAdminBranches() {
-  const { data: branches } = await db.from('branches').select('*').order('name');
+  const [{ data: branches }, { data: cfgRow }] = await Promise.all([
+    db.from('branches').select('*').order('name'),
+    db.from('settings').select('value').eq('key', 'chatbot_config').maybeSingle(),
+  ]);
   state.branches = branches || [];
+  try { branchWhatsApp = JSON.parse(cfgRow?.value || '{}').branch_whatsapp || {}; } catch { branchWhatsApp = {}; }
 
   const list = document.getElementById('admin-branches-list');
   if (!branches?.length) {
@@ -2056,12 +2101,13 @@ async function loadAdminBranches() {
   }
 
   list.innerHTML = `<table class="data-table is-stack">
-    <thead><tr><th scope="col">Branch</th><th scope="col">State</th><th scope="col">PIN</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <thead><tr><th scope="col">Branch</th><th scope="col">State</th><th scope="col">PIN</th><th scope="col">Lead alerts</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
     <tbody>${branches.map(b => `
     <tr>
       <td class="is-strong">${esc(b.name)}</td>
       <td class="is-quiet">${b.state ? esc(b.state) : 'Not set'}</td>
       <td class="branch-pin">${esc(b.pin)}</td>
+      <td${branchWhatsApp[b.name] ? '' : ' class="is-quiet"'}>${branchWhatsApp[b.name] ? esc(fmtBranchWhatsApp(String(branchWhatsApp[b.name]))) : 'Not set'}</td>
       <td><div class="row-actions">
         <button type="button" class="link-btn" data-area="branch" onclick="viewBranchAsAdmin('${b.id}')">View</button>
         <button type="button" class="icon-btn" title="Edit branch" aria-label="Edit ${esc(b.name)}" onclick="editBranch('${b.id}','${esc((b.name||'').replace(/'/g, "\\'"))}','${esc(b.pin)}','${esc((b.state||'').replace(/'/g, "\\'"))}')"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
@@ -2548,6 +2594,8 @@ function showAddBranchModal() {
   document.getElementById('modal-branch-name').value = '';
   document.getElementById('modal-branch-state').value = '';
   document.getElementById('modal-branch-pin').value = '';
+  document.getElementById('modal-branch-wa').value = '';
+  document.getElementById('modal-branch-wa').removeAttribute('aria-invalid');
   document.getElementById('modal-branch-id').value = '';
   document.getElementById('modal-branch').style.display = 'flex';
 }
@@ -2555,8 +2603,11 @@ function showAddBranchModal() {
 function editBranch(id, name, pin, stateVal) {
   document.getElementById('modal-branch-title').textContent = 'Edit Branch';
   document.getElementById('modal-branch-name').value = name;
-  document.getElementById('modal-branch-state').value = stateVal || '';
+  // The 3 branches were saved as 'Delhi (NCT)' before the option became 'Delhi' (2026-11-30).
+  document.getElementById('modal-branch-state').value = stateVal === 'Delhi (NCT)' ? 'Delhi' : (stateVal || '');
   document.getElementById('modal-branch-pin').value = pin;
+  document.getElementById('modal-branch-wa').value = String(branchWhatsApp[name] || '').replace(/^91(?=\d{10}$)/, '');
+  document.getElementById('modal-branch-wa').removeAttribute('aria-invalid');
   document.getElementById('modal-branch-id').value = id;
   document.getElementById('modal-branch').style.display = 'flex';
 }
@@ -2569,14 +2620,20 @@ async function saveBranchModal() {
 
   if (!name) { showToast('Enter branch name', 'error'); return; }
   if (!/^\d{4}$/.test(pin)) { showToast('PIN must be 4 digits', 'error'); return; }
+  const waInput = document.getElementById('modal-branch-wa');
+  const wa = normalizeBranchWhatsApp(waInput.value);
+  waInput.setAttribute('aria-invalid', String(wa === null));
+  if (wa === null) { showToast('WhatsApp must be a 10-digit Indian mobile, e.g. 8855447510', 'error'); waInput.focus(); return; }
+  const oldName = id ? state.branches.find(b => b.id === id)?.name : null;
 
   if (id) {
     await db.from('branches').update({ name, pin, state: stateVal || null }).eq('id', id);
-    showToast('Branch updated ✓', 'success');
   } else {
     await db.from('branches').insert({ name, pin, state: stateVal || null, active: true });
-    showToast('Branch added ✓', 'success');
   }
+  const waErr = await saveBranchWhatsApp(oldName, name, wa);
+  if (waErr) showToast('Branch saved, but the WhatsApp number was not. Try again.', 'error');
+  else showToast(id ? 'Branch updated ✓' : 'Branch added ✓', 'success');
 
   document.getElementById('modal-branch').style.display = 'none';
   await loadAdminBranches();

@@ -2085,6 +2085,17 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 .field { display: flex; flex-direction: column; min-width: 0; }
 .field .text-input { margin: 0; }
 .field-help { font-size: var(--text-xs); color: var(--color-muted); margin-top: var(--space-2xs); line-height: 1.45; }
+/* A fixed +91 in front of a 10-digit mobile (branch lead-alert WhatsApp) */
+.phone-input { display: flex; }
+.phone-input > span {
+  display: flex; align-items: center;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--color-edge); border-right: 0;
+  border-radius: var(--radius-input) 0 0 var(--radius-input);
+  background: var(--color-paper-2); color: var(--color-ink-2);
+  font: 500 var(--text-sm)/1 var(--font-body);
+}
+.phone-input .text-input { margin: 0; border-radius: 0 var(--radius-input) var(--radius-input) 0; }
 
 .admin-msg { font-size: var(--text-sm); margin-top: var(--space-sm); color: var(--color-muted); min-height: 1lh; }
 .admin-msg.success { color: var(--color-success); }

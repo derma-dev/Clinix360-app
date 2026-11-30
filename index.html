@@ -976,7 +976,7 @@
         <optgroup label="Union Territories">
           <option>Andaman and Nicobar Islands</option><option>Chandigarh</option>
           <option>Dadra and Nagar Haveli and Daman and Diu</option>
-          <option>Delhi (NCT)</option><option>Jammu and Kashmir</option>
+          <option>Delhi</option><option>Jammu and Kashmir</option>
           <option>Ladakh</option><option>Lakshadweep</option><option>Puducherry</option>
         </optgroup>
       </select>
@@ -984,6 +984,14 @@
     <div class="form-group">
       <label for="modal-branch-pin">4-digit PIN</label>
       <input type="text" id="modal-branch-pin" class="text-input" placeholder="0000" maxlength="4" pattern="[0-9]{4}" inputmode="numeric">
+    </div>
+    <div class="form-group">
+      <label for="modal-branch-wa">WhatsApp for lead alerts</label>
+      <div class="phone-input">
+        <span aria-hidden="true">+91</span>
+        <input type="tel" id="modal-branch-wa" class="text-input" placeholder="8855447510" maxlength="14" inputmode="numeric" autocomplete="off" aria-describedby="modal-branch-wa-help">
+      </div>
+      <p class="field-help" id="modal-branch-wa-help">The branch's 10-digit mobile, on WhatsApp. Leave blank and this branch gets no lead alerts.</p>
     </div>
     <input type="hidden" id="modal-branch-id">
     <div class="modal-btns">
