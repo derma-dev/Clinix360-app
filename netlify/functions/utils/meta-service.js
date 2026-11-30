@@ -236,6 +236,16 @@ function createSupabaseClient() {
 
     // Used to build the branch buttons on the comment DM, and to match the
     // customer's answer back to a branch.
+    // The lead whose WhatsApp alert this was (pushLead stamps bot_state.lead_push_msg).
+    async findLeadByPushMsgId(msgId) {
+      const res = await fetch(
+        `${url}/rest/v1/leads?bot_state->lead_push_msg->>id=eq.${encodeURIComponent(msgId)}&select=id,customer_name,bot_state&limit=1`,
+        { headers }
+      );
+      if (!res.ok) throw new Error(`lead by push message lookup failed: ${res.status} ${await res.text()}`);
+      return (await res.json())[0] || null;
+    },
+
     async listBranches() {
       const res = await fetch(`${url}/rest/v1/branches?active=eq.true&select=id,name`, { headers });
       if (!res.ok) throw new Error(`branches fetch failed: ${res.status} ${await res.text()}`);
@@ -893,7 +903,11 @@ async function handleWebhook(payload) {
   // S2b: the WhatsApp number only sends lead alerts. It may be the clinic's AiSensy
   // number, whose messages are customers' (Route B), so a message to it is ignored:
   // no reply, no lead, no bot turn, whatever the integrations toggle says.
-  if (platform === 'whatsapp') return { received: true };
+  // Its delivery receipts still count: a failed lead alert → alertUndelivered.
+  if (platform === 'whatsapp') {
+    for (const s of failedWaStatuses(payload)) await alertUndelivered(createSupabaseClient(), s);
+    return { received: true };
+  }
 
   if (!(await isPlatformEnabled(platform))) {
     console.log(`[meta-service] ${platform} ingestion disabled in settings — skipping payload`);
@@ -2296,11 +2310,13 @@ async function pushLead(db, lead, cfg, quiet = false) {
         .filter(m => !(Date.parse(m.created_at) < since)), q, price);
       r = await sendWhatsAppTemplate(wa[branch], 'lead_alert', [type.replace('_', ' '), branch, lead.customer_name,
             q.phone, q.service, q.preferred_time, price, about, conversationUrl])
-            .then(() => ({ ok: true }), e => ({ ok: false, error: e.message }));
+            .then(id => ({ ok: true, id }), e => ({ ok: false, error: e.message }));
     }
     const now = new Date().toISOString();
     if (r.ok) {
-      await db.updateLead(lead.id, { bot_state: { ...bs, lead_pushed: { ...bs.lead_pushed, [type]: now } } });
+      // lead_push_msg: Meta's message id, so a failed delivery receipt finds this lead (alertUndelivered).
+      await db.updateLead(lead.id, { bot_state: { ...bs, lead_pushed: { ...bs.lead_pushed, [type]: now },
+                                                  lead_push_msg: { id: r.id || null, type } } });
       console.log(`[meta-service] lead push: lead ${lead.id} sent as ${type}`);
       return type;
     }
@@ -2318,6 +2334,58 @@ async function pushLead(db, lead, cfg, quiet = false) {
     console.error(`[meta-service] lead push error on lead ${lead.id}:`, e.message);
   }
   return null;
+}
+
+// Meta accepts a send, then can still fail it seconds later (live 2026-11-30: a test
+// alert accepted, never delivered). The receipt is the only sign, so a failed one is
+// handled like a failed send: one Activity row + one email per lead and type, and the
+// stamp comes off so the hourly run retries (2 days). Failed sends aren't billed.
+const WA_FAIL_HINTS = {
+  131042: 'Payment: top up the funds or fix the card in WhatsApp Manager → Payment settings.',
+  131026: "The branch phone can't receive it: WhatsApp out of date or its terms not accepted, the number isn't on WhatsApp, or it blocked the sender.",
+};
+
+// Pure: a WhatsApp webhook payload → its failed delivery receipts.
+function failedWaStatuses(payload) {
+  if (payload?.object !== 'whatsapp_business_account') return [];
+  return (payload.entry || []).flatMap(e => e.changes || [])
+    .filter(c => c.field === 'messages')
+    .flatMap(c => c.value?.statuses || [])
+    .filter(s => s.status === 'failed')
+    .map(s => {
+      const e = (s.errors || [])[0] || {};
+      return { id: s.id, to: String(s.recipient_id || ''), code: e.code,
+               error: [e.code, e.title, e.error_data?.details].filter(Boolean).join(' · ') || 'no reason given' };
+    });
+}
+
+// ponytail: a receipt that beats pushLead's stamp (milliseconds) finds no lead: it's
+// still logged, but not retried. Store the id before sending if that ever shows up.
+async function alertUndelivered(db, s) {
+  try {
+    const cfg  = (await getBotConfig()) || {};
+    const wa   = cfg.branch_whatsapp || {};
+    const branch = Object.keys(wa).find(b => String(wa[b]) === s.to);
+    const where  = branch ? `the ${branch} WhatsApp` : `WhatsApp …${s.to.slice(-4)}`;
+    const lead = s.id ? await db.findLeadByPushMsgId(s.id) : null;
+    const bs   = lead?.bot_state || {}, type = bs.lead_push_msg?.type;
+    const what = lead && type ? `The ${type} for ${lead.customer_name || lead.id}` : 'A WhatsApp message';
+    const msg  = `${what} was accepted by Meta but never reached ${where} (${s.error})`;
+    console.error(`[meta-service] ${msg}`);
+    if (!lead || !type) { await logEvent('error', 'lead_push', msg); return; }
+    const now = new Date().toISOString();
+    const { [type]: _sent, ...lead_pushed } = bs.lead_pushed || {};
+    const alerted = bs.lead_push_alerted?.[type];
+    await db.updateLead(lead.id, { bot_state: { ...bs, lead_pushed, lead_push_msg: null,
+      lead_push_alerted: alerted ? bs.lead_push_alerted : { ...bs.lead_push_alerted, [type]: now } } });
+    if (alerted) return;
+    await logEvent('error', 'lead_push', msg, { lead_id: lead.id });
+    await sendAlertEmail(cfg, `⚠️ Lead alert not delivered — ${lead.customer_name || lead.id}`, msg,
+      WA_FAIL_HINTS[s.code] || 'Meta gave the reason above.',
+      'The hourly job resends it for 2 days. The lead is in the dashboard meanwhile.');
+  } catch (e) {
+    console.error('[meta-service] failed WhatsApp receipt not handled:', e.message);
+  }
 }
 
 // ── The owner's answer → customer → KB · service tracker S4 (Q13 Q26 Q29 Q30) ──
@@ -3119,6 +3187,7 @@ module.exports = {
   telegramApi,
   pushLead,
   leadPushDue,
+  failedWaStatuses,
   leadBranch,
   sendTelegram,
   handleOwnerUpdate,

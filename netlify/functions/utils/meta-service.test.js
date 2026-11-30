@@ -980,6 +980,65 @@ assert.equal(extractComments({}).length, 0);
     delete process.env.WHATSAPP_ACCESS_TOKEN; delete process.env.WHATSAPP_PHONE_NUMBER_ID;
   }
 
+  // ── A failed delivery receipt for a lead alert (accepted, then never delivered,
+  //    live 2026-11-30) → Activity + email once per lead and type, unstamped for the retry ──
+  {
+    process.env.SUPABASE_URL = 'http://supabase.test'; process.env.SUPABASE_SERVICE_ROLE_KEY = 'service_key';
+    process.env.RESEND_API_KEY = 'rk';
+    const { handleWebhook, failedWaStatuses } = require('./meta-service');
+    const wa = (statuses) => ({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: { statuses } }] }] });
+    const FAIL = { id: 'wamid.F', status: 'failed', recipient_id: '91111', errors: [{ code: 131042, title: 'Business eligibility payment issue' }] };
+    assert.deepEqual(failedWaStatuses(wa([FAIL, { id: 'wamid.D', status: 'delivered', recipient_id: '91111' }])),
+      [{ id: 'wamid.F', to: '91111', code: 131042, error: '131042 · Business eligibility payment issue' }]);
+    assert.deepEqual(failedWaStatuses(wa([{ id: 'x', status: 'failed', recipient_id: '9' }]))[0].error, 'no reason given');
+    assert.deepEqual(failedWaStatuses({ object: 'instagram', entry: [] }), []);
+
+    let lead, calls;
+    global.fetch = async (url, opts = {}) => {
+      if (url.includes('settings?key=eq.chatbot_config'))
+        return { ok: true, json: async () => [{ value: JSON.stringify({ branch_whatsapp: { Janakpuri: '91111' } }) }] };
+      if (url.includes('settings?key=eq.')) return { ok: true, json: async () => [] };
+      if (url.includes('lead_push_msg')) { calls.lookups.push(url); return { ok: true, json: async () => (lead ? [lead] : []) }; }
+      if (url.includes('/rest/v1/bot_events')) { calls.events.push(JSON.parse(opts.body)); return { ok: true, status: 201 }; }
+      if (url.includes('/leads?id=eq.') && opts.method === 'PATCH') { calls.patches.push(JSON.parse(opts.body)); return { ok: true, json: async () => [] }; }
+      if (url.includes('api.resend.com')) { calls.alerts.push(JSON.parse(opts.body)); return { ok: true, json: async () => ({}) }; }
+      throw new Error('unexpected fetch: ' + url);
+    };
+    const fresh = () => (calls = { lookups: [], events: [], patches: [], alerts: [] });
+
+    fresh();
+    lead = { id: 'L1', customer_name: 'Riya', bot_state: { turn_count: 3, lead_pushed: { potential_lead: 't0', lead: 't1' },
+                                                           lead_push_msg: { id: 'wamid.F', type: 'lead' } } };
+    assert.deepEqual(await handleWebhook(wa([FAIL])), { received: true });
+    assert.ok(calls.lookups[0].includes('bot_state->lead_push_msg->>id=eq.wamid.F'));
+    const bs = calls.patches[0].bot_state;
+    assert.deepEqual(bs.lead_pushed, { potential_lead: 't0' }, 'only the failed type is unstamped, so the hourly run resends it');
+    assert.equal(bs.lead_push_msg, null);
+    assert.ok(bs.lead_push_alerted.lead);
+    assert.equal(bs.turn_count, 3, 'merges into bot_state');
+    assert.equal(calls.events.length, 1);
+    assert.deepEqual([calls.events[0].level, calls.events[0].kind, calls.events[0].lead_id], ['error', 'lead_push', 'L1']);
+    assert.match(calls.events[0].message, /^The lead for Riya was accepted by Meta but never reached the Janakpuri WhatsApp \(131042 · Business eligibility payment issue\)$/);
+    assert.equal(calls.alerts.length, 1);
+    assert.ok(calls.alerts[0].html.includes('Payment: top up the funds'), 'the hint for the code');
+
+    // The retry fails too → unstamped again, but no second row or email
+    fresh();
+    lead = { ...lead, bot_state: { ...lead.bot_state, lead_push_alerted: { lead: 't2' } } };
+    await handleWebhook(wa([FAIL]));
+    assert.deepEqual([calls.patches.length, calls.events.length, calls.alerts.length], [1, 0, 0]);
+    assert.deepEqual(calls.patches[0].bot_state.lead_push_alerted, { lead: 't2' });
+
+    // Not a lead alert (a hand-sent test): one Activity row naming the number, nothing else
+    fresh();
+    lead = null;
+    await handleWebhook(wa([{ ...FAIL, recipient_id: '919999998249', errors: [{ code: 131026, title: 'Message undeliverable' }] }]));
+    assert.deepEqual([calls.patches.length, calls.alerts.length], [0, 0]);
+    assert.equal(calls.events[0].lead_id, null);
+    assert.match(calls.events[0].message, /^A WhatsApp message was accepted by Meta but never reached WhatsApp …8249 \(131026 · Message undeliverable\)$/);
+    delete process.env.RESEND_API_KEY;
+  }
+
   // ── processEcho: a reply typed in the IG app is stored + takes the bot over;
   //    the echo of our own send (same text, just stored) is ignored ──
   {
@@ -2789,6 +2848,7 @@ assert.equal(extractComments({}).length, 0);
         'Saturday evening', 'from ₹35000', 'laser price? / 9876543210', 'https://ig.me/m/riya.s']);
       assert.equal(calls.patches.length, 1);
       assert.ok(calls.patches[0].bot_state.lead_pushed.lead, 'send OK → stamped with a time');
+      assert.deepEqual(calls.patches[0].bot_state.lead_push_msg, { id: 'wamid.1', type: 'lead' }, "Meta's id, for a failed receipt");
       assert.equal(calls.patches[0].bot_state.turn_count, 2, 'stamp merges into bot_state, never replaces it');
 
       // No branch_whatsapp, or nothing due → no call at all (review §3: Make is gone)
@@ -3980,6 +4040,13 @@ assert.equal(extractComments({}).length, 0);
     assert.deepEqual(threadWithDrafts([A, STAFF, B, BOT], drafts).map(m => m.draft ? m.draft.id : m.id),
                      ['early', 'A', 'byId', 'S', 'B', 'byTime', 'T']);
     assert.deepEqual(threadWithDrafts([], [d('x', null, '2026-11-20T09:00:00Z')]).map(m => m.draft.id), ['x']);
+
+    // The branch modal's lead-alert WhatsApp (2026-11-30): 10 digits → '91' + 10, blank → '', else null
+    const { normalizeBranchWhatsApp } = new Function(`${fn('normalizeBranchWhatsApp')}\nreturn { normalizeBranchWhatsApp };`)();
+    for (const [typed, stored] of [['8855447510', '918855447510'], ['+91 88554 47510', '918855447510'], ['918855447510', '918855447510'],
+                                   ['08855447510', '918855447510'], ['', ''], ['   ', ''], [null, ''],
+                                   ['5855447510', null], ['885544751', null], ['abc', null], ['+91', null]])
+      assert.strictEqual(normalizeBranchWhatsApp(typed), stored, String(typed));
   }
 
   global.fetch = realFetch;
