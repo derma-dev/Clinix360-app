@@ -1296,10 +1296,10 @@ const DEFAULT_CHATBOT_CONFIG = {
     kb_miss:       'Let me check with our team and get back to you here shortly. 🙏',
     kb_miss_other: 'I don’t have that information right now. You can ask our team when you visit 😊',
     llm_error:     'Sorry, I’m having a little trouble right now. Please send your message again in a few minutes 🙏',
-    disclosure:    'Hi! I am the clinic’s assistant 🤖 — I can help with prices, services and bookings, and our team joins in whenever needed.',
-    refusal_ok:    'No problem at all — our team will continue here. 🙏',
+    disclosure:    'Hi, I am Derma Automated Assistance.',
+    refusal_ok:    'No problem at all, our team will continue here. 🙏',
     owner_no_reply:'Thanks for waiting! Our team will get in touch with you here about this soon. 🙏',
-    qualified:     'Thank you! Our team will contact you on WhatsApp soon to confirm your appointment. 🙏',
+    qualified:     'Thank you! Our team will contact you soon to confirm your consultation. 🙏',
     // S12b G2 guardrails (GQ3); the server has the same lines as fallbacks.
     redirect:      'Sorry, I can’t help with that. I can help with our treatments, prices and appointments 😊 What would you like to know?',
     abuse:         'Sorry, I can’t help with that. If you’d like help with a treatment or an appointment, our team is happy to help.',

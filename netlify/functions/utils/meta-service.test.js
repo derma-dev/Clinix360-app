@@ -542,7 +542,7 @@ assert.equal(extractComments({}).length, 0);
   ok('Results ki guarantee nahi de sakte'); ok('There is no guarantee, results vary');
   no('length', 'a'.repeat(801)); ok('a'.repeat(800));
   no('script', 'tomorrow 3pm오후 3시');
-  ok('Thank you! Our team will contact you on WhatsApp soon to confirm your appointment. 🙏');   // closingTurn's copy
+  ok('Thank you! Our team will contact you soon to confirm your consultation. 🙏');   // closingTurn's copy
 
   const cfg = { kb: { entries: [{ type: 'service', key: 'HYDRA FACIAL 1s', price: 3000 }] } };
   const turn = (reply, over = {}) => ({ category: 'lead', is_medical: false, handoff: false, reason: 'wants_booking', reply, ...over });
@@ -767,7 +767,7 @@ assert.equal(extractComments({}).length, 0);
       // qualification is written last (alphabetical put it before reply, and it looped there)
       assert.deepEqual(sent[0].generationConfig.responseSchema.propertyOrdering.slice(-2), ['reply', 'qualification']);
       assert.match(sent[0].systemInstruction.parts[0].text,
-        /service → branch\/location → preferred date and time for the visit → WhatsApp number \(always the last question\)/);
+        /ask for the rest in ONE question, in your own words: which branch is closest to them, the day and time that suits them, and their phone number/);
 
       // empty candidates → throws
       global.fetch = async () => ({ ok: true, json: async () => ({ candidates: [] }) });
@@ -1342,7 +1342,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(calls.gemini.length, 1);
       assert.equal(calls.sends.length, 1);
       const sent = calls.sends[0].message.text;
-      assert.ok(sent.startsWith('Hi! I am the clinic’s assistant 🤖\n\n'), 'disclosure prepends the first bot turn');
+      assert.ok(sent.startsWith('Hi! I am the clinic’s assistant 🤖\n'), 'disclosure prepends the first bot turn');
       assert.ok(sent.includes('₹35,000'));
       assert.equal(calls.msgInserts.length, 1);
       assert.equal(calls.msgInserts[0].is_bot, true);
@@ -1469,7 +1469,7 @@ assert.equal(extractComments({}).length, 0);
       calls = botMock({ config: CFG('live'), owner: OWNER });
       assert.deepEqual(await botReply(LEAD, { ...EV, messageText: 'fuck off you stupid bot' }, 'instagram'), { non_lead: 'abuse' });
       assert.equal(calls.gemini.length + calls.telegrams.length + calls.alerts.length, 0);
-      assert.equal(calls.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\n\n' +
+      assert.equal(calls.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\n' +
         'Sorry, I can’t help with that. If you’d like help with a treatment or an appointment, our team is happy to help.');
       b = calls.patches[0].body;
       assert.equal(b.category, 'misc');
@@ -1574,7 +1574,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(calls.sends.length, 1);
       // First bot turn → disclosure prepends even a handoff closing reply (D15)
       assert.equal(calls.sends[0].message.text,
-        'Hi! I am the clinic’s assistant 🤖\n\nWonderful! Our team will confirm your slot shortly 🙏');
+        'Hi! I am the clinic’s assistant 🤖\nWonderful! Our team will confirm your slot shortly 🙏');
       const b = calls.patches[0].body;
       assert.equal(b.bot_active, true, 'a soft handoff keeps the bot on until staff reply (D12 takeover)');
       assert.equal(b.status, 'qualified');
@@ -1652,7 +1652,7 @@ assert.equal(extractComments({}).length, 0);
       await botReply(LEAD, EV, 'instagram');
       assert.deepEqual(c.sends[0].message.quick_replies, [{ content_type: 'text', title: 'Janakpuri', payload: 'BRANCH:JPR' },
                                                           { content_type: 'text', title: 'Kirti Nagar', payload: 'BRANCH:KN' }]);
-      assert.equal(c.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\n\nFull body laser is ₹35,000 per session. Which branch is closest to you?');
+      assert.equal(c.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\nFull body laser is ₹35,000 per session. Which branch is closest to you?');
 
       // The model closed the booking without a branch: the bot asks it once more instead of handing off…
       const CLOSE = { ...REPLY_DECISION, handoff: true, reason: 'wants_booking', reply: 'Our team will reach out!',
@@ -1664,7 +1664,7 @@ assert.equal(extractComments({}).length, 0);
       c = botMock({ config: WA, history: [LISTED], decision: CLOSE });
       r = await botReply(LEAD, { ...EV, messageText: '9998853310' }, 'instagram');
       assert.deepEqual(r, { sent: true });
-      assert.equal(c.sends[0].message.text, 'Which of our branches suits you best: Janakpuri or Kirti Nagar?');
+      assert.equal(c.sends[0].message.text, 'Which of our branches is closest to you?');
       assert.deepEqual(c.sends[0].message.quick_replies.map(b => b.payload), ['BRANCH:JPR', 'BRANCH:KN'], 'the re-ask has buttons');
       const asked = c.patches[0].body.bot_state;
       assert.ok(asked.branch_asked);
@@ -1673,7 +1673,7 @@ assert.equal(extractComments({}).length, 0);
       r = await botReply({ ...LEAD, bot_state: asked }, { ...EV, messageText: 'kirti nagar' }, 'instagram');
       assert.equal(r.handoff, 'qualified');
       assert.equal(c.gemini.length, 0, 'no model call');
-      assert.equal(c.sends[0].message.text, 'Thank you! Our team will contact you on WhatsApp soon to confirm your appointment. 🙏');
+      assert.equal(c.sends[0].message.text, 'Thank you! Our team will contact you soon to confirm your consultation. 🙏');
       assert.equal(c.patches[0].body.bot_state.qualification.branch, 'Kirti Nagar');
       // …and only once: skipped again, the handoff goes ahead without one.
       c = botMock({ config: WA, history: [LISTED], decision: CLOSE });
@@ -1690,7 +1690,7 @@ assert.equal(extractComments({}).length, 0);
       let r = await botReply(KNOWN, { ...EV, messageText: '98765 43210' }, 'instagram');
       assert.equal(r.handoff, 'qualified');
       assert.equal(c.gemini.length, 0, 'no model call');
-      assert.equal(c.sends[0].message.text, 'Thank you! Our team will contact you on WhatsApp soon to confirm your appointment. 🙏');
+      assert.equal(c.sends[0].message.text, 'Thank you! Our team will contact you soon to confirm your consultation. 🙏');
       assert.equal(c.patches[0].body.bot_state.qualification.phone, '9876543210');
       c = botMock({ config: CFG('live', { canned: { ...CFG('live').canned, qualified: 'Shukriya! 🙏' } }),
                    history: [{ id: 'b1', direction: 'outgoing', is_bot: true, message: 'Your WhatsApp number?' }] });
@@ -1704,6 +1704,24 @@ assert.equal(extractComments({}).length, 0);
         await botReply(lead, { ...EV, messageText: text }, 'instagram');
         assert.equal(c.gemini.length, 1, text);
       }
+      // The details question's answer mixes time and number: the model reads the time, the code the number.
+      c = botMock({ config: CFG('live'), decision: REPLY_DECISION });
+      await botReply(KNOWN, { ...EV, messageText: 'kal 3 baje, 98765 43210' }, 'instagram');
+      assert.equal(c.gemini.length, 1, 'not just the number → the model');
+      assert.equal(c.patches[0].body.bot_state.qualification.phone, '9876543210');
+      assert.equal(normalizePhone('Janakpuri, kal 3 baje, +91 98765-43210'), '9876543210');
+      assert.equal(normalizePhone('kal 3 baje'), null);
+    }
+
+    // Asked 2026-12-01: branch buttons only under a reply about the branch; no em dash goes out.
+    {
+      let c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, reply: 'How can I help you today?' } });
+      await botReply(LEAD, EV, 'instagram');
+      assert.equal(c.sends[0].message.quick_replies, undefined, 'no branch question → no buttons');
+      c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, reply: 'Laser is ₹35,000 — kaunsi branch aapke paas hai?' } });
+      await botReply(LEAD, EV, 'instagram');
+      assert.equal(c.sends[0].message.quick_replies.length, 2, 'Hinglish branch question → buttons');
+      assert.ok(c.sends[0].message.text.endsWith('Laser is ₹35,000, kaunsi branch aapke paas hai?'), 'em dash → comma');
     }
 
     // 9) price kb_miss → canned hold copy + handoff; the missed question rides in the
@@ -1716,7 +1734,7 @@ assert.equal(extractComments({}).length, 0);
       const r = await botReply(LEAD, EV, 'instagram');
       assert.equal(r.handoff, 'kb_miss');
       assert.equal(calls.sends[0].message.text,
-        'Hi! I am the clinic’s assistant 🤖\n\nLet me check with our team.',
+        'Hi! I am the clinic’s assistant 🤖\nLet me check with our team.',
         'first bot turn: disclosure + canned hold copy (D13/D15)');
       const b = calls.patches[0].body;
       assert.match(b.bot_state.handoff_summary, /Bot didn't know: "price of laser"/,
@@ -1746,7 +1764,7 @@ assert.equal(extractComments({}).length, 0);
       assert.deepEqual(r, { sent: true });
       assert.equal(calls.sends.length, 1);
       assert.equal(calls.sends[0].message.text,
-        'Hi! I am the clinic’s assistant 🤖\n\nLet me connect you with our team.');
+        'Hi! I am the clinic’s assistant 🤖\nLet me connect you with our team.');
       assert.equal(calls.sends[0].message.quick_replies, undefined, 'the error line has no branch buttons');
       const b = calls.patches[0].body;
       assert.equal(b.bot_active, undefined, 'the bot stays on');
@@ -2010,7 +2028,7 @@ assert.equal(extractComments({}).length, 0);
     //     day/time; a booking handoff carries it on the summary
     {
       const calls = botMock({
-        config: CFG('live'),
+        config: CFG('live', { lead_wait_seconds: 0 }),
         decision: { ...REPLY_DECISION, handoff: true, reason: 'wants_booking',
                     reply: 'Noted! Our team will confirm shortly 🙏',
                     qualification: { service: 'LHR FULL BODY P/S', branch: 'Dwarka Sec 12',
@@ -2231,7 +2249,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(calls.patches.length, 1, 'one lead write: the id rides in it');
       assert.equal(calls.patches[0].body.bot_state.owner_alert_msg_id, 701, 'S4 maps the reply back by this id');
       assert.equal(calls.patches[0].body.bot_active, false, 'bot waits for the owner (resumes in S4)');
-      assert.equal(calls.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\n\nLet me check with our team.',
+      assert.equal(calls.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\nLet me check with our team.',
         'the customer gets the hold copy');
 
       // a non-price question the KB lacks → no owner question, no handoff: the bot
@@ -2993,6 +3011,22 @@ assert.equal(extractComments({}).length, 0);
     calls = pushMock({ history: HISTORY, botTurn: { ...HANDOFF, handoff: false, qualification: {} } });
     assert.deepEqual(await botReply(BOT_LEAD, { ...EV9, messageText: 'ok thanks' }, 'instagram'), { sent: true });
     assert.equal(calls.wa.length, 0);
+    // Asked 2026-12-01: after a soft handoff a potential lead waits lead_wait_seconds; a message
+    // in that window (the number, typed late) leaves the push to that message's turn.
+    {
+      const { handoffToStaff } = require('./meta-service');
+      const SVC  = { ...BOT_LEAD, bot_state: { qualification: { service: 'LHR FULL BODY P/S', branch: 'Janakpuri' } } };
+      const SOFT = { category: 'lead', reason: 'qualified', reply: 'Thanks!' };
+      const WAIT = { mode: 'live', canned: {}, branch_whatsapp: { Janakpuri: '91111' }, lead_wait_seconds: 0.05 };
+      const hist = [...HISTORY];
+      calls = pushMock({ history: hist });
+      setTimeout(() => hist.push({ id: 'm9', direction: 'incoming', message: '98765 43210', created_at: '2026-10-02T05:01:00Z' }), 10);
+      await handoffToStaff(db, SVC, EV9, 'instagram', WAIT, SOFT, SVC.bot_state, false);
+      assert.equal(calls.wa.length, 0, 'they wrote again: that turn sends it');
+      calls = pushMock({ history: HISTORY });
+      await handoffToStaff(db, SVC, EV9, 'instagram', WAIT, SOFT, SVC.bot_state, false);
+      assert.equal(params(calls)[0], 'potential lead', 'quiet through the wait → sent');
+    }
     delete process.env.GEMINI_API_KEY;
 
     // Settle trigger 2 — bot-hourly: chats quiet ≥ lead_quiet_hours, live mode only
