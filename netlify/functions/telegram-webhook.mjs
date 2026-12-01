@@ -32,7 +32,7 @@ export default async (req, context) => {
   if (msg?.chat?.id && start && code && safeEqual(start[1], code)) {
     await createSupabaseClient().upsertSetting('telegram_owner',
       JSON.stringify({ chat_id: msg.chat.id, name: msg.from?.first_name || '' }));
-    await sendTelegram(msg.chat.id, '✅ Linked. DSkin bot alerts will arrive in this chat.\nSend /mode to switch the bot off, shadow or live.');
+    await sendTelegram(msg.chat.id, 'Linked. DSkin bot alerts will arrive in this chat.\nSend /mode to switch the bot off, shadow or live.');
     // S11b /mode + S11c /prices in the bot's menu. Cosmetic, so a failure never blocks the link.
     await telegramApi('setMyCommands', { commands: [{ command: 'mode', description: 'Switch the bot off / shadow / live' },
                                                     { command: 'prices', description: 'Refresh prices from the price sheet' }] })

@@ -1722,6 +1722,10 @@ assert.equal(extractComments({}).length, 0);
       await botReply(LEAD, EV, 'instagram');
       assert.equal(c.sends[0].message.quick_replies.length, 2, 'Hinglish branch question → buttons');
       assert.ok(c.sends[0].message.text.endsWith('Laser is ₹35,000, kaunsi branch aapke paas hai?'), 'em dash → comma');
+      // live 2026-12-01: the model ran on into Devanagari, and "6:00 pmुरन" went to the branch
+      c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, qualification: { preferred_time: 'Wed, 2 Dec 2026, 6:00 pmुरन' } } });
+      await botReply(LEAD, EV, 'instagram');
+      assert.equal(c.patches[0].body.bot_state.qualification.preferred_time, 'Wed, 2 Dec 2026, 6:00 pm');
     }
 
     // 9) price kb_miss → canned hold copy + handoff; the missed question rides in the
@@ -2241,10 +2245,11 @@ assert.equal(extractComments({}).length, 0);
       const t = calls.telegrams[0];
       assert.match(t.url, /api\.telegram\.org\/bottg_token\/sendMessage$/);
       assert.equal(t.body.chat_id, 4242);
-      assert.equal(t.body.text.split('\n')[0], '❓ Price question: Priya Sharma — service LHR FULL BODY P/S, WhatsApp 9876543210');
-      assert.equal(t.body.text.split('\n')[1], '"price of laser"');
+      assert.deepEqual(t.body.text.split('\n').slice(0, 5), ['<b>Price question</b>', 'Customer: Priya Sharma',
+        'Service: LHR FULL BODY P/S', 'Phone: 9876543210', 'Message: &quot;price of laser&quot;']);
+      assert.equal(t.body.parse_mode, 'HTML');
       assert.match(t.body.text, /Reply to this message with the price/);
-      assert.match(t.body.text, /⏳ You can reply until \d{1,2} \w{3}, \d\d:\d\d\.$/, '24 h window deadline, IST');
+      assert.match(t.body.text, /\nReply by \d{1,2} \w{3}, \d\d:\d\d\.$/, '24 h window deadline, IST');
       assert.equal(t.body.reply_markup.force_reply, true, 'tapping the alert opens a reply');
       assert.equal(calls.patches.length, 1, 'one lead write: the id rides in it');
       assert.equal(calls.patches[0].body.bot_state.owner_alert_msg_id, 701, 'S4 maps the reply back by this id');
@@ -2290,12 +2295,12 @@ assert.equal(extractComments({}).length, 0);
 
       // FYI: asks for a person. No ForceReply, no stored message id.
       {
-        const ev = { ...EV, messageText: 'talk to a human please' }, head = '🙋 Asked for a person: Priya Sharma';
+        const ev = { ...EV, messageText: 'talk to a human please' }, head = '<b>Asked for a person</b>\nCustomer: Priya Sharma';
         calls = botMock({ config: CFG('live'), owner: OWNER });
         await botReply(LEAD, ev, 'instagram');
         assert.equal(calls.telegrams.length, 1, head);
         assert.ok(calls.telegrams[0].body.text.startsWith(head), head);
-        assert.ok(calls.telegrams[0].body.text.includes(`"${ev.messageText}"`), 'their words ride in the FYI');
+        assert.ok(calls.telegrams[0].body.text.includes(`&quot;${ev.messageText}&quot;`), 'their words ride in the FYI');
         assert.equal(calls.telegrams[0].body.reply_markup, undefined, 'an FYI expects no reply');
         assert.equal(calls.patches[0].body.bot_state.owner_alert_msg_id, undefined);
       }
@@ -2360,7 +2365,7 @@ assert.equal(extractComments({}).length, 0);
         assert.equal((await botReply(LEAD, EV, 'instagram')).handoff, 'kb_miss');
         assert.equal(calls.alerts.length, 1, 'emailed instead');
         assert.equal(calls.alerts[0].to[0], 'owner@clinic.example');
-        assert.equal(calls.alerts[0].subject, '❓ Price question: Priya Sharma — service LHR FULL BODY P/S, WhatsApp 9876543210');
+        assert.equal(calls.alerts[0].subject, 'Price question: Priya Sharma — service LHR FULL BODY P/S, WhatsApp 9876543210');
         assert.match(calls.alerts[0].html, /Bot didn&#39;t know: &quot;price of laser&quot;/,
           'the missed question rides in the email body (HTML-escaped, verbatim customer text)');
         assert.equal(calls.patches[0].body.bot_state.owner_alert_msg_id, null);
@@ -2465,7 +2470,7 @@ assert.equal(extractComments({}).length, 0);
     assert.deepEqual(calls.upserts, [{ key: 'telegram_owner', value: JSON.stringify({ chat_id: 555, name: 'Gaurav' }) }]);
     assert.equal(calls.telegrams.length, 2);
     assert.equal(calls.telegrams[0].chat_id, 555);
-    assert.match(calls.telegrams[0].text, /^✅ Linked[\s\S]*\/mode/);
+    assert.match(calls.telegrams[0].text, /^Linked[\s\S]*\/mode/);
     assert.deepEqual(calls.telegrams[1], { commands: [{ command: 'mode', description: 'Switch the bot off / shadow / live' },
                                                       { command: 'prices', description: 'Refresh prices from the price sheet' }] },
                      'S11b /mode + S11c /prices in the bot menu');
@@ -2539,7 +2544,7 @@ assert.equal(extractComments({}).length, 0);
     };
     const reply = (text, to = 701, chatId = 555) => ({ update_id: 3, message: { message_id: 20, text,
       chat: { id: chatId }, from: { id: chatId }, ...(to && { reply_to_message: { message_id: to } }) } });
-    const tap = (msgText = '✅ Sent…') => ({ update_id: 4, callback_query: { id: 'cq1', data: 'nosave:L1',
+    const tap = (msgText = 'Sent…') => ({ update_id: 4, callback_query: { id: 'cq1', data: 'nosave:L1',
       message: { message_id: 900, chat: { id: 555 }, text: msgText } } });
     const laser = (cfg) => cfg.kb.entries.find(e => e.key === 'LHR FULL BODY P/S');
 
@@ -2561,9 +2566,9 @@ assert.equal(extractComments({}).length, 0);
     assert.equal(st.config.mode, 'live', 'the rest of the config survives the KB write');
     assert.equal(st.tg.length, 1);
     assert.equal(st.tg[0].chat_id, 555);
-    assert.equal(st.tg[0].text, '✅ Sent to Priya Sharma:\n"Full body laser is ₹3,500 😊"\n' +
-      '💾 Saved: LHR FULL BODY P/S → ₹3500. The bot quotes it to everyone from now on.');
-    assert.deepEqual(st.tg[0].reply_markup.inline_keyboard[0][0], { text: '🚫 Don’t save', callback_data: 'nosave:L1' });
+    assert.equal(st.tg[0].text, 'Sent to Priya Sharma:\n"Full body laser is ₹3,500 😊"\n\n' +
+      'Saved: LHR FULL BODY P/S → ₹3500. The bot quotes it to everyone from now on.');
+    assert.deepEqual(st.tg[0].reply_markup.inline_keyboard[0][0], { text: 'Don’t save', callback_data: 'nosave:L1' });
 
     // [Don't save] → the price goes back to what it was (none), the button goes away;
     // a second tap has nothing to undo
@@ -2572,7 +2577,7 @@ assert.equal(extractComments({}).length, 0);
     assert.equal(laser(st.config).price, null, 'back to "no price yet"');
     assert.deepEqual(st.tg.map(t => t.method), ['answerCallbackQuery', 'editMessageText']);
     assert.equal(st.tg[0].text, 'Not saved');
-    assert.equal(st.tg[1].text, '✅ Sent…\n🗑 Undone: not saved for other customers.');
+    assert.equal(st.tg[1].text, 'Sent…\nUndone: not saved for other customers.');
     assert.equal(st.tg[1].reply_markup, undefined);
     st.tg = [];
     await post(tap());
@@ -2614,7 +2619,7 @@ assert.equal(extractComments({}).length, 0);
     const faq = st.config.kb.entries.at(-1);
     assert.equal(faq.type, 'faq');
     assert.deepEqual(faq.tags, ['tattoo', 'removal']);
-    assert.match(st.tg[0].text, /💾 Saved: the bot gives this answer to everyone who asks\.$/);
+    assert.match(st.tg[0].text, /Saved: the bot gives this answer to everyone who asks\.$/);
     await post(tap());
     assert.equal(st.config.kb.entries.length, 2, 'FAQ removed again');
 
@@ -2623,7 +2628,7 @@ assert.equal(extractComments({}).length, 0);
     st = s4({ history: [{ direction: 'incoming', message: 'price of laser', created_at: ago(25 * 60) }] });
     await post(reply('3500'));
     assert.equal(st.sends.length + st.inserts.length + st.gemini.length, 0);
-    assert.match(st.tg[0].text, /^⚠️ Not sent: Priya Sharma’s last message is over 24 h old/);
+    assert.match(st.tg[0].text, /^Not sent: Priya Sharma’s last message is over 24 h old/);
     assert.equal(laser(st.config).price, 3500);
 
     // staff replied in the IG app since the handoff → answer still sent, bot stays off (D12)
@@ -2638,14 +2643,14 @@ assert.equal(extractComments({}).length, 0);
     await post(reply('3500'));
     assert.equal(st.sends.length, 1, 'the customer still gets the answer');
     assert.equal(st.upserts, 0);
-    assert.match(st.tg[0].text, /⚠️ Not saved for other customers \(settings unreadable\)\.$/);
+    assert.match(st.tg[0].text, /Not saved for other customers \(settings unreadable\)\.$/);
     assert.equal(st.tg[0].reply_markup, undefined);
     assert.equal(st.patches[0].bot_state.kb_saved, null);
 
     // a failed IG send → the owner is told, nothing saved or resumed
     st = s4({ sendFails: true });
     await post(reply('3500'));
-    assert.match(st.tg[0].text, /^⚠️ That didn’t go through \(Instagram send failed: 400 window closed\)/);
+    assert.match(st.tg[0].text, /^That didn’t go through \(Instagram send failed: 400 window closed\)/);
     assert.equal(st.patches.length + st.upserts, 0);
 
     // not a reply / a reply to something else → a hint only; other chats → nothing
@@ -2653,7 +2658,7 @@ assert.equal(extractComments({}).length, 0);
       st = s4();
       await post(body);
       assert.equal(st.sends.length + st.patches.length + st.upserts, 0);
-      assert.match(st.tg[0].text, /^Reply to a ❓ price question/);
+      assert.match(st.tg[0].text, /^Reply to a price question/);
     }
     st = s4();
     await post(reply('3500', 701, 666));
@@ -2704,7 +2709,7 @@ assert.equal(extractComments({}).length, 0);
     ];
     const m = computeBotMetrics({ chats, stamped, commentIds: ['d', 'f'], botMessages: 12 }, SINCE);
     assert.deepEqual(m, { chats: 7, complete: 2, potential: 2, general: 2, comment_dms: 2, comment_leads: 1,
-                          top_services: 'laser 3 · PRP 1', branches: 'Dwarka 2 · Adajan 1 · no branch yet 1',
+                          top_services: 'laser (3), PRP (1)', branches: 'Dwarka (2), Adajan (1), no branch yet (1)',
                           pushed: 3, push_failed: 1, no_branch: 3, price_asked: 2, price_answered: 1, price_no_reply: 1,
                           safety: 2, kb_miss: 1, turn_cap: 1, redirected: 1, abuse: 1, guard: 2, crisis: 1,
                           resumed_signoff: 1, resumed_quiet: 1, bot_messages: 12 });
@@ -2736,30 +2741,37 @@ assert.equal(extractComments({}).length, 0);
     // S8 (Q22): the report goes to the owner's Telegram as plain text
     const { reportText } = require('../send-bot-report');
     assert.equal(reportText(m, 1), [
-      '📊 DSkin DM Assistant — daily report (last 24 hours)',
+      '<b>DSkin DM Assistant: daily report</b>',
+      'Last 24 hours',
       '',
+      '<b>Customers</b>',
       'Chats: 7',
-      'Complete leads: 2 · phone + service + branch',
-      'Potential leads: 2 · interested, details missing',
-      'General enquiries: 2 · asked a question, no service',
-      'From comments: 2 DMs · 1 became leads',
-      'Top services: laser 3 · PRP 1',
-      'Leads per branch: Dwarka 2 · Adajan 1 · no branch yet 1',
+      'Complete leads: 2 (phone, service and branch)',
+      'Potential leads: 2 (details missing)',
+      'General enquiries: 2',
+      'From comments: 2 DMs (1 became leads)',
+      'Top services: laser (3), PRP (1)',
+      'Leads per branch: Dwarka (2), Adajan (1), no branch yet (1)',
       '',
-      'Leads sent: 3 · ⚠️ 1 failed, check the alert email',
-      'Not sent (no branch): 3',
-      'Price questions to you: 2 · 1 answered · 1 no reply in time',
-      'Medical / emergency: 2',
-      'Bot didn’t know (kb_miss): 1',
+      '<b>Lead alerts to branches</b>',
+      'Sent: 3 (1 failed, check the alert email)',
+      'Not sent, no branch: 3',
+      '',
+      '<b>Bot</b>',
+      'Messages sent: 12',
+      'Price questions to you: 2 (1 answered, 1 no reply in time)',
+      'Prices it didn’t have: 1',
+      'Medical or emergency: 2',
       'Daily reply limit reached: 1',
-      'Bot back after staff: 1 by sign-off · 1 after a quiet spell',
-      'Guardrails: 1 redirected · 1 abuse · 2 replies held back · 1 distress',
-      'Bot messages sent: 12',
+      'Back after staff: 1 by sign-off, 1 after a quiet spell',
+      'Guardrails: 1 redirected, 1 abuse, 2 replies held back, 1 distress',
       '',
-      'Change or stop this report in Settings → Chatbot → Report.',
+      'Change or stop this report in Settings > Chatbot > Report.',
     ].join('\n'));
-    assert.ok(reportText(empty, 7).includes('\nLeads sent: 0\n'), 'no ⚠️ when nothing failed');
-    assert.ok(reportText(empty, 7).startsWith('📊 DSkin DM Assistant — weekly report (last 7 days)'));
+    assert.ok(reportText(empty, 7).includes('\nSent: 0\n'), 'no failure note when nothing failed');
+    assert.ok(reportText(empty, 7).startsWith('<b>DSkin DM Assistant: weekly report</b>\nLast 7 days\n'));
+    assert.ok(!/Guardrails|Medical|From comments|no branch:/.test(reportText(empty, 7)), 'rows that only matter when they happen are left out at 0');
+    assert.equal(reportText({ ...empty, top_services: 'A&B <x>' }, 1).includes('Top services: A&amp;B &lt;x&gt;'), true, 'names are escaped for HTML');
   }
 
   // ── S2 lead push → the branch's WhatsApp (Q7 Q31 Q34; S2b; Make removed, review §3) ──
@@ -3157,9 +3169,10 @@ assert.equal(extractComments({}).length, 0);
 
     assert.equal(st.tg.length, 1, 'one reminder, for R only');
     assert.equal(st.tg[0].chat_id, 555);
-    assert.deepEqual(st.tg[0].text.split('\n').slice(0, 2),
-      ['⏰ Still waiting for a price: Cust R — service LHR FULL BODY P/S', '"price of laser"']);
-    assert.match(st.tg[0].text, /Reply to this message with the price.* No answer by \d{1,2} \w{3}, \d\d:\d\d → they’re told the team will get in touch\.$/);
+    assert.deepEqual(st.tg[0].text.split('\n').slice(0, 4),
+      ['<b>Reminder: price still needed</b>', 'Customer: Cust R', 'Service: LHR FULL BODY P/S', 'Message: &quot;price of laser&quot;']);
+    assert.match(st.tg[0].text, /Reply to this message with the price.*\nNo answer by \d{1,2} \w{3}, \d\d:\d\d: the customer is told our team will get in touch\.$/);
+    assert.equal(st.tg[0].parse_mode, 'HTML');
     assert.equal(st.tg[0].reply_markup.force_reply, true, 'answerable like the question itself');
     assert.equal(R.bot_state.owner_reminder_msg_id, 900, 'the owner’s reply to it maps back (S4)');
     assert.ok(R.bot_state.owner_reminded_at);
@@ -3519,7 +3532,7 @@ assert.equal(extractComments({}).length, 0);
     // the owner's reply to an old ✏️ prompt → relayOwnerAnswer, which asks for a ❓ question; no error message
     tg.length = 0;
     await handleOwnerUpdate({ message: { message_id: 30, text: 'Say Vadodara has no branch yet', chat: { id: 555 }, reply_to_message: { message_id: 950 } } });
-    assert.deepEqual(tg.map(t => t.text), ['Reply to a ❓ price question (swipe left on it) so I know which customer it’s for.']);
+    assert.deepEqual(tg.map(t => t.text), ['Reply to a price question (swipe left on it) so I know which customer it’s for.']);
 
     // bot-hourly in shadow: the 90-day bot_events clean-up (R8) and the price sync only (not set up
     // here), whatever the hour. A failing clean-up only logs.
@@ -3593,7 +3606,7 @@ assert.equal(extractComments({}).length, 0);
     await cmd('/mode');
     assert.equal(st.tg.length, 1);
     assert.equal(st.tg[0].chat_id, 555);
-    assert.equal(st.tg[0].text, '🤖 Bot is in SHADOW (drafts replies, sends nothing).');
+    assert.equal(st.tg[0].text, 'Bot is in SHADOW (drafts replies, sends nothing).');
     assert.deepEqual(st.tg[0].reply_markup.inline_keyboard, [[{ text: 'Off', callback_data: 'mode:off' },
       { text: 'Shadow', callback_data: 'mode:shadow' }, { text: 'Live', callback_data: 'mode:live' }]]);
     st.tg = [];
@@ -3609,7 +3622,7 @@ assert.equal(extractComments({}).length, 0);
     assert.equal(st.mode.by, 'telegram');
     assert.ok(st.mode.at);
     assert.equal(st.tg[0].method, 'answerCallbackQuery');
-    assert.equal(edits()[0].text, '✅ Bot is now OFF (does nothing).');
+    assert.equal(edits()[0].text, 'Bot is now OFF (does nothing).');
     assert.equal(edits()[0].reply_markup, undefined, 'buttons gone');
     assert.equal(st.emails.length, 1);
     assert.deepEqual(st.emails[0].to, ['ops@test.dev']);
@@ -3620,7 +3633,7 @@ assert.equal(extractComments({}).length, 0);
     st.tg = [];
     await tap('mode:live');
     assert.equal(st.mode.mode, 'off');
-    assert.equal(edits()[0].text, '⚠️ Go live? The bot will reply to customers on Instagram.');
+    assert.equal(edits()[0].text, 'Go live? The bot will reply to customers on Instagram.');
     assert.deepEqual(edits()[0].reply_markup.inline_keyboard, [[{ text: 'Yes, go live', callback_data: 'mode:live!' },
                                                                 { text: 'Cancel', callback_data: 'mode:cancel' }]]);
     st.tg = [];
@@ -3915,14 +3928,14 @@ assert.equal(extractComments({}).length, 0);
     st = p2();
     await prices('/prices');
     assert.equal(st.sheets.length, 1);
-    assert.deepEqual(st.tg, [{ chat_id: 42, text: '📄 Prices refreshed: 7 services, 3 packages, 2 from Bot answers' }]);
+    assert.deepEqual(st.tg, [{ chat_id: 42, text: 'Prices refreshed: 7 services, 3 packages, 2 from Bot answers' }]);
     st = p2();
     await prices('/prices@DSkinBot');
     assert.equal(st.tg.length, 1, 'the menu form of the command works too');
     // a failed read: the reason, and the last list stays (alerted already today, so no second message)
     st = p2({ prev: { ...PREV, alerted_at: new Date().toISOString() }, sheet: () => json({ error: { message: 'Requested entity was not found.' } }, 404) });
     await prices('/prices');
-    assert.deepEqual(st.tg.map(t => t.text), ["⚠️ Couldn't read the price sheet (Google Sheets 404: Requested entity was not found.). The bot keeps the last prices."]);
+    assert.deepEqual(st.tg.map(t => t.text), ["Couldn't read the price sheet (Google Sheets 404: Requested entity was not found.). The bot keeps the last prices."]);
     assert.equal(st.saved().length, 0);
     // another chat → ignored, nothing read
     st = p2();
@@ -4007,18 +4020,18 @@ assert.equal(extractComments({}).length, 0);
     assert.deepEqual(s5.lead.bot_state.kb_saved, { sheet_id: 'SHEET_ID', sheet_range: "'Bot answers'!A2:D2", item: 'AKAR SKIN BOOSTER 1 SESSION' });
     assert.equal(s5.lead.bot_active, true);
     assert.equal(s5.upserts.some(u => u.key === 'chatbot_config'), false, 'the KB is untouched');
-    assert.equal(s5.tg.at(-1).text, `✅ Sent to Priya Sharma:\n"${AKAR.text}"\n📄 Added to the price sheet: AKAR SKIN BOOSTER 1 SESSION → ₹6000`);
-    assert.deepEqual(s5.tg.at(-1).reply_markup.inline_keyboard, [[{ text: '🚫 Don’t save', callback_data: 'nosave:L1' }]]);
+    assert.equal(s5.tg.at(-1).text, `Sent to Priya Sharma:\n"${AKAR.text}"\n\nAdded to the price sheet: AKAR SKIN BOOSTER 1 SESSION → ₹6000`);
+    assert.deepEqual(s5.tg.at(-1).reply_markup.inline_keyboard, [[{ text: 'Don’t save', callback_data: 'nosave:L1' }]]);
     // [Don't save] → exactly that row cleared, re-synced; a second tap has nothing to undo
     s5.tg = [];
     await tapP5();
     assert.deepEqual(s5.clears, [2]);
     assert.deepEqual(ownerItems(), []);
-    assert.deepEqual(s5.tg.map(t => t.text), ['Not saved', 'x\n🗑 Undone: not saved for other customers.']);
+    assert.deepEqual(s5.tg.map(t => t.text), ['Not saved', 'x\nUndone: not saved for other customers.']);
     s5.tg = [];
     await tapP5();
     assert.deepEqual(s5.clears, [2]);
-    assert.equal(s5.tg[1].text, 'x\n↩️ Nothing to undo (that row in the price sheet has changed).');
+    assert.equal(s5.tg[1].text, 'x\nNothing to undo (that row in the price sheet has changed).');
     noPricesWrite();
     // the row changed in the sheet since (moved, tidied) → never cleared
     s5 = p5();
@@ -4041,7 +4054,7 @@ assert.equal(extractComments({}).length, 0);
     s5 = p5({ appendFails: true });
     await answerP5('6000 per session');
     assert.deepEqual(ownerItems(), [['AKAR SKIN BOOSTER 1 SESSION', 6000]]);
-    assert.match(s5.tg.at(-1).text, /\n⚠️ Couldn't add it to the price sheet \(Google Sheets 403 .*\)\. The bot uses it until the next refresh\.$/);
+    assert.match(s5.tg.at(-1).text, /\n\nCouldn't add it to the price sheet \(Google Sheets 403 .*\)\. The bot uses it until the next refresh\.$/);
     assert.equal(s5.tg.at(-1).reply_markup, undefined);
     assert.equal(s5.lead.bot_state.kb_saved, null);
     noPricesWrite();

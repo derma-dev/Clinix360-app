@@ -12,12 +12,12 @@ const { getSettingJson, sendTelegram, leadPushDue } = require('./utils/meta-serv
 
 const has = (v) => String(v ?? '').trim() !== '';
 
-// "A 3 · B 1" (top n), or "none".
+// "A (3), B (1)" (top n), or "none".
 function tally(values, n = Infinity) {
   const c = {};
   for (const v of values) c[v] = (c[v] || 0) + 1;
   const top = Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n);
-  return top.length ? top.map(([k, v]) => `${k} ${v}`).join(' · ') : 'none';
+  return top.length ? top.map(([k, v]) => `${k} (${v})`).join(', ') : 'none';
 }
 
 // Pure → the report numbers.
@@ -83,32 +83,43 @@ function reportWindowDays(frequency, istDow) {
   return null;
 }
 
-// Plain text (sendTelegram sends no parse_mode).
+// Telegram HTML (asked 2026-12-01): no emoji, bold section heads, and the rows that only
+// matter when something happened are left out at 0, so a quiet day stays short.
+const esc = (s) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 function reportText(m, days) {
-  const row = (label, v, note) => `${label}: ${v}${note ? ` · ${note}` : ''}`;
+  const row  = (label, v, note) => `${label}: ${v}${note ? ` (${note})` : ''}`;
+  const some = (label, v, note) => v ? row(label, v, note) : null;
+  const list = (pairs) => pairs.filter(([v]) => v).map(([v, k]) => `${v} ${k}`).join(', ');
+  const back  = list([[m.resumed_signoff, 'by sign-off'], [m.resumed_quiet, 'after a quiet spell']]);
+  const guard = list([[m.redirected, 'redirected'], [m.abuse, 'abuse'], [m.guard, 'replies held back'], [m.crisis, 'distress']]);
   return [
-    `📊 DSkin DM Assistant — ${days === 1 ? 'daily' : 'weekly'} report (last ${days === 1 ? '24 hours' : '7 days'})`,
+    `<b>DSkin DM Assistant: ${days === 1 ? 'daily' : 'weekly'} report</b>`,
+    `Last ${days === 1 ? '24 hours' : '7 days'}`,
     '',
+    '<b>Customers</b>',
     row('Chats', m.chats),
-    row('Complete leads', m.complete, 'phone + service + branch'),
-    row('Potential leads', m.potential, 'interested, details missing'),
-    row('General enquiries', m.general, 'asked a question, no service'),
-    row('From comments', `${m.comment_dms} DMs`, `${m.comment_leads} became leads`),
-    row('Top services', m.top_services),
-    row('Leads per branch', m.branches),
+    row('Complete leads', m.complete, 'phone, service and branch'),
+    row('Potential leads', m.potential, 'details missing'),
+    row('General enquiries', m.general),
+    m.comment_dms ? row('From comments', `${m.comment_dms} DMs`, `${m.comment_leads} became leads`) : null,
+    row('Top services', esc(m.top_services)),
+    row('Leads per branch', esc(m.branches)),
     '',
-    row('Leads sent', m.pushed, m.push_failed ? `⚠️ ${m.push_failed} failed, check the alert email` : ''),
-    row('Not sent (no branch)', m.no_branch),
-    row('Price questions to you', m.price_asked, `${m.price_answered} answered · ${m.price_no_reply} no reply in time`),
-    row('Medical / emergency', m.safety),
-    row('Bot didn’t know (kb_miss)', m.kb_miss),
-    row('Daily reply limit reached', m.turn_cap),
-    row('Bot back after staff', `${m.resumed_signoff} by sign-off`, `${m.resumed_quiet} after a quiet spell`),
-    row('Guardrails', `${m.redirected} redirected · ${m.abuse} abuse · ${m.guard} replies held back · ${m.crisis} distress`),
-    row('Bot messages sent', m.bot_messages),
+    '<b>Lead alerts to branches</b>',
+    row('Sent', m.pushed, m.push_failed ? `${m.push_failed} failed, check the alert email` : ''),
+    some('Not sent, no branch', m.no_branch),
     '',
-    'Change or stop this report in Settings → Chatbot → Report.',
-  ].join('\n');
+    '<b>Bot</b>',
+    row('Messages sent', m.bot_messages),
+    row('Price questions to you', m.price_asked, m.price_asked ? `${m.price_answered} answered, ${m.price_no_reply} no reply in time` : ''),
+    some('Prices it didn’t have', m.kb_miss),
+    some('Medical or emergency', m.safety),
+    some('Daily reply limit reached', m.turn_cap),
+    back ? `Back after staff: ${back}` : null,
+    guard ? `Guardrails: ${guard}` : null,
+    '',
+    'Change or stop this report in Settings > Chatbot > Report.',
+  ].filter(l => l !== null).join('\n');
 }
 
 const handler = async () => {
@@ -145,7 +156,7 @@ const handler = async () => {
   const botMessages = (await get(`lead_messages?is_bot=is.true&created_at=gt.${since}&select=id`)).length;
   const m = computeBotMetrics({ chats, stamped, commentIds, botMessages }, since);
 
-  try { await sendTelegram(owner.chat_id, reportText(m, days)); }
+  try { await sendTelegram(owner.chat_id, reportText(m, days), { parse_mode: 'HTML' }); }
   catch (e) { console.error('[send-bot-report] Telegram failed:', e.message); return { statusCode: 502 }; }
   console.log(`[send-bot-report] sent (${days}d):`, JSON.stringify(m));
   return { statusCode: 200 };

@@ -2001,7 +2001,10 @@ function mergeBotState(prev, decision, items = []) {
       const p = normalizePhone(q.phone);
       if (p) next.phone = p;
     } else if (q[k]) {
-      const v = String(q[k]).split(OFF_SCRIPT)[0].trim().slice(0, 120);
+      // The time is always written in English ("Wed, 2 Dec 2026, 6:00 pm"), so Devanagari ends it
+      // too: "6:00 pmुरन" went to the branch (live 2026-12-01).
+      const cut = k === 'preferred_time' ? /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u : OFF_SCRIPT;
+      const v = String(q[k]).split(cut)[0].trim().slice(0, 120);
       if (v) next[k] = v;
     }
   }
@@ -2188,9 +2191,22 @@ const sendTelegram = (chatId, text, extra = {}) => telegramApi('sendMessage', { 
 // (emergency, medical, distress) go to bot_events (HANDOFF_EVENTS and botReply's
 // Gemini catch; review §1 §2).
 const OWNER_ALERTS = {
-  kb_miss:   { head: '❓ Price question',      ask: 'Reply to this message with the price and I’ll pass it on.' },
-  requested: { head: '🙋 Asked for a person',  ask: 'The bot has stepped back. Please answer them yourself.' },
+  kb_miss:   { head: 'Price question',      ask: 'Reply to this message with the price and I’ll pass it on.' },
+  requested: { head: 'Asked for a person',  ask: 'The bot has stepped back. Please answer them in Instagram.' },
 };
+
+// The owner's Telegram messages (asked 2026-12-01): no emoji, a bold title, one fact a line.
+// They go in HTML parse mode, so every value from a customer, the sheet or an error is escaped.
+const TG_HTML = { parse_mode: 'HTML' };
+const tgCard = (title, name, q = {}, said) => [
+  `<b>${title}</b>`,
+  ...[`Customer: ${name || 'A customer'}`,
+      q.service && `Service: ${q.service}`,
+      (q.branch || q.location) && `${q.branch ? 'Branch' : 'Area'}: ${q.branch || q.location}`,
+      q.phone && `Phone: ${q.phone}`,
+      q.preferred_time && `Preferred time: ${q.preferred_time}`,
+      `Message: "${String(said || '').slice(0, 300)}"`].filter(Boolean).map(escHtml),
+].join('\n');
 
 // Telegram to the bound owner (settings.telegram_owner, set by telegram-webhook).
 // A price question goes with ForceReply, so tapping it opens a reply. No owner
@@ -2203,8 +2219,8 @@ async function sendBotAlert(cfg, lead, reason, summary, said) {
     const owner = await getSettingJson('telegram_owner');
     if (!owner?.chat_id) throw new Error('no owner linked');
     const m = await sendTelegram(owner.chat_id,
-      `${who}\n"${String(said || '').slice(0, 300)}"\n\n${ask}\n⏳ You can reply until ${istStamp(Date.now() + 24 * 3600e3)}.`,
-      reason === 'kb_miss' ? { reply_markup: { force_reply: true, input_field_placeholder: 'The price…' } } : {});
+      `${tgCard(head, lead.customer_name, lead.bot_state?.qualification, said)}\n\n${ask}\nReply by ${istStamp(Date.now() + 24 * 3600e3)}.`,
+      { ...TG_HTML, ...(reason === 'kb_miss' && { reply_markup: { force_reply: true, input_field_placeholder: 'The price…' } }) });
     return m.message_id;
   } catch (e) {
     console.warn(`[meta-service] Telegram alert failed (${e.message}) — emailing it instead`);
@@ -2541,7 +2557,7 @@ async function relayOwnerAnswer(msg) {
   const db   = createSupabaseClient();
   const lead = msg.reply_to_message && await db.findLeadByAlertMsgId(msg.reply_to_message.message_id);
   if (!lead) {
-    await sendTelegram(msg.chat.id, 'Reply to a ❓ price question (swipe left on it) so I know which customer it’s for.');
+    await sendTelegram(msg.chat.id, 'Reply to a price question (swipe left on it) so I know which customer it’s for.');
     return;
   }
   const answer = msg.text.trim();
@@ -2559,9 +2575,9 @@ async function relayOwnerAnswer(msg) {
     await sendByPlatform(lead.source, lead[idColumnFor(lead.source)], text);
     await db.insertMessage({ lead_id: lead.id, branch_id: lead.branch_id, direction: 'outgoing',
                              message: text, is_seen: true, is_bot: true });
-    out.push(`✅ Sent to ${name}:\n"${text}"`);
+    out.push(`Sent to ${name}:\n"${text}"`);
   } else {
-    out.push(`⚠️ Not sent: ${name}’s last message is over 24 h old, and Instagram lets the bot reply only within 24 h.`);
+    out.push(`Not sent: ${name}’s last message is over 24 h old, and Instagram lets the bot reply only within 24 h.`);
   }
 
   // Q30: saved for everyone, even when the window had closed. S11c P5: with a
@@ -2584,11 +2600,11 @@ async function relayOwnerAnswer(msg) {
     cfg.kb = cfg.kb || {};
     undo = applyLearnedKbEntry(cfg.kb, bs.kb_miss_question, answer, bs.qualification?.service);
     await db.upsertSetting('chatbot_config', JSON.stringify(cfg));
-    out.push(undo.key ? `💾 Saved: ${undo.key} → ₹${undo.price}. The bot quotes it to everyone from now on.`
-                      : '💾 Saved: the bot gives this answer to everyone who asks.');
+    out.push(undo.key ? `Saved: ${undo.key} → ₹${undo.price}. The bot quotes it to everyone from now on.`
+                      : 'Saved: the bot gives this answer to everyone who asks.');
   } catch (e) {
     undo = null;
-    out.push(`⚠️ Not saved for other customers (${e.message}).`);
+    out.push(`Not saved for other customers (${e.message}).`);
   }
 
   // Q26: the bot picks the chat back up, unless staff have replied since the
@@ -2598,8 +2614,8 @@ async function relayOwnerAnswer(msg) {
   await db.updateLead(lead.id, { bot_active: !staffRepliedSince(rows, bs.handoff_at), bot_state: { ...bs,
     owner_answered_at: new Date().toISOString(), kb_saved: undo } });
 
-  await sendTelegram(msg.chat.id, out.join('\n'), undo
-    ? { reply_markup: { inline_keyboard: [[{ text: '🚫 Don’t save', callback_data: `nosave:${lead.id}` }]] } } : {});
+  await sendTelegram(msg.chat.id, out.join('\n\n'), undo
+    ? { reply_markup: { inline_keyboard: [[{ text: 'Don’t save', callback_data: `nosave:${lead.id}` }]] } } : {});
 }
 
 // S11c P5: an owner's price → a 'Bot answers' row, then a re-sync so the next
@@ -2612,7 +2628,7 @@ async function addOwnerPrice(sheetId, item, price, question) {
   try {
     const range = await appendAnswerRow(sheetId, row);
     await syncPriceSheet().catch(e => console.error('[meta-service] re-sync after the Bot answers row failed:', e.message));
-    return { saved: { sheet_id: sheetId, sheet_range: range, item }, note: `📄 Added to the price sheet: ${item} → ₹${price}` };
+    return { saved: { sheet_id: sheetId, sheet_range: range, item }, note: `Added to the price sheet: ${item} → ₹${price}` };
   } catch (e) {
     console.error('[meta-service] Bot answers append failed:', e.message);
     let kept = false;
@@ -2624,7 +2640,7 @@ async function addOwnerPrice(sheetId, item, price, question) {
         kept = true;
       }
     } catch (e2) { console.error('[meta-service] price_list fallback failed:', e2.message); }
-    return { saved: null, note: `⚠️ Couldn't add it to the price sheet (${e.message}). ` +
+    return { saved: null, note: `Couldn't add it to the price sheet (${e.message}). ` +
       (kept ? 'The bot uses it until the next refresh.' : 'Not saved for other customers.') };
   }
 }
@@ -2655,7 +2671,7 @@ async function undoOwnerKbSave(cq) {
   await telegramApi('answerCallbackQuery', { callback_query_id: cq.id, text: done ? 'Not saved' : 'Nothing to undo' });
   // An edit without reply_markup also drops the button.
   await telegramApi('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id,
-    text: `${cq.message.text}\n${done ? '🗑 Undone: not saved for other customers.' : `↩️ Nothing to undo (${why}).`}` });
+    text: `${cq.message.text}\n${done ? 'Undone: not saved for other customers.' : `Nothing to undo (${why}).`}` });
 }
 
 // telegram-webhook hands every update except the owner binding here. Only the
@@ -2677,7 +2693,7 @@ async function handleOwnerUpdate(update) {
     else if (msg.text) await relayOwnerAnswer(msg);
   } catch (e) {
     console.error('[meta-service] owner update failed:', e.message);
-    await sendTelegram(chatId, `⚠️ That didn’t go through (${e.message}).` +
+    await sendTelegram(chatId, `That didn’t go through (${e.message}).` +
       (cmd ? ` Try /${cmd} again.` : ' Please answer them in the Instagram app.')).catch(() => {});
   }
 }
@@ -2688,10 +2704,10 @@ async function refreshPrices(chatId) {
   let text;
   try {
     const c = await syncPriceSheet();
-    text = c ? `📄 Prices refreshed: ${c.services} services, ${c.packages} packages, ${c.owner} from Bot answers`
-             : '⚠️ No price sheet is set up yet.';
+    text = c ? `Prices refreshed: ${c.services} services, ${c.packages} packages, ${c.owner} from Bot answers`
+             : 'No price sheet is set up yet.';
   } catch (e) {
-    text = `⚠️ Couldn't read the price sheet (${e.message}). The bot keeps the last prices.`;
+    text = `Couldn't read the price sheet (${e.message}). The bot keeps the last prices.`;
   }
   await sendTelegram(chatId, text);
 }
@@ -2734,10 +2750,10 @@ async function runOwnerTimer(db, lead, cfg, now = Date.now()) {
       if (!owner?.chat_id) throw new Error('no owner linked');
       const by = Date.parse(bs.handoff_at) + Number(cfg?.owner_fallback_hours ?? 20) * 3600e3;
       const m = await sendTelegram(owner.chat_id,
-        `⏰ Still waiting for a price: ${lead.customer_name || 'A customer'}${qualificationBits(bs.qualification)}\n` +
-        `"${String(bs.kb_miss_question || '').slice(0, 300)}"\n\nReply to this message with the price and I’ll pass it on. ` +
-        `No answer by ${istStamp(by)} → they’re told the team will get in touch.`,
-        { reply_markup: { force_reply: true, input_field_placeholder: 'The price…' } });
+        `${tgCard('Reminder: price still needed', lead.customer_name, bs.qualification, bs.kb_miss_question)}\n\n` +
+        `Reply to this message with the price and I’ll pass it on.\n` +
+        `No answer by ${istStamp(by)}: the customer is told our team will get in touch.`,
+        { ...TG_HTML, reply_markup: { force_reply: true, input_field_placeholder: 'The price…' } });
       await db.updateLead(lead.id, { bot_state: { ...bs, owner_reminded_at: new Date(now).toISOString(),
                                                   owner_reminder_msg_id: m.message_id } });
     } else {
@@ -2768,7 +2784,7 @@ const modeLine   = (m) => `${m.toUpperCase()} (${MODE_HINTS[m]})`;
 const currentMode = async () => { const m = (await getBotConfig())?.mode; return BOT_MODES.includes(m) ? m : 'off'; };
 
 async function sendModeMenu(chatId) {
-  await sendTelegram(chatId, `🤖 Bot is in ${modeLine(await currentMode())}.`, { reply_markup: { inline_keyboard: [
+  await sendTelegram(chatId, `Bot is in ${modeLine(await currentMode())}.`, { reply_markup: { inline_keyboard: [
     BOT_MODES.map(m => ({ text: m[0].toUpperCase() + m.slice(1), callback_data: `mode:${m}` }))] } });
 }
 
@@ -2782,12 +2798,12 @@ async function modeTap(cq, owner) {
   await telegramApi('answerCallbackQuery', { callback_query_id: cq.id });
   if (!want || want === 'cancel' || want === prev) return edit(`Nothing changed. Bot is still ${modeLine(prev)}.`);
   if (want === 'live' && !sure) {
-    return edit('⚠️ Go live? The bot will reply to customers on Instagram.', { reply_markup: { inline_keyboard: [[
+    return edit('Go live? The bot will reply to customers on Instagram.', { reply_markup: { inline_keyboard: [[
       { text: 'Yes, go live', callback_data: 'mode:live!' }, { text: 'Cancel', callback_data: 'mode:cancel' }]] } });
   }
   const at = new Date().toISOString();
   await createSupabaseClient().upsertSetting('bot_mode', JSON.stringify({ mode: want, by: 'telegram', at }));
-  await edit(`✅ Bot is now ${modeLine(want)}.`);
+  await edit(`Bot is now ${modeLine(want)}.`);
   console.log(`[meta-service] bot mode ${prev} → ${want} (owner, Telegram)`);
   await sendAlertEmail({ alert_email: process.env.OPS_ALERT_EMAIL }, `🤖 Bot mode: ${prev} → ${want}`,
     `${owner?.name || 'The owner'} switched the bot from ${prev.toUpperCase()} to ${want.toUpperCase()} in Telegram.`,
