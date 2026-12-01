@@ -1979,8 +1979,13 @@ const GUARD_COPY = {
 // asks for none, and this catches the ones the model writes anyway.
 const noEmDash = (t) => String(t || '').replace(/\s*—\s*/g, ', ').replace(/,(\s*,)+/g, ',').trim();
 
-// The first bot message opens with the greeting line, on its own line (asked 2026-12-01).
-const withDisclosure = (cfg, text) => [cannedCopy(cfg, 'disclosure'), text].filter(Boolean).join('\n');
+// One sentence (asked 2026-12-01): "Hi, I am Derma Automated Assistance, how can I help you today?".
+// The answer's first letter goes lower case, except "I" and acronyms ("LHR", "PRP").
+const withDisclosure = (cfg, text) => {
+  const hi = cannedCopy(cfg, 'disclosure').replace(/[.!\s]+$/, '');
+  if (!hi || !text) return hi || text;
+  return `${hi}, ${/^(I\b|[A-Z]{2})/.test(text) ? text : text[0].toLowerCase() + text.slice(1)}`;
+};
 
 // One canned-copy lookup that tolerates a missing/truncated config row.
 function cannedCopy(cfg, key) {
@@ -2469,7 +2474,9 @@ const REPHRASE_SCHEMA = { type: 'OBJECT', required: ['text'],
 async function rephraseOwnerAnswer(model, answer, question, latest) {
   try {
     const d = await geminiJson({ model, schema: REPHRASE_SCHEMA,
-      system: 'You are the Instagram DM assistant of Derma Skin and Hair Solutions, a dermatology clinic. The clinic team has answered a customer’s question. Pass the answer on to the customer: warm, 1–3 sentences, in the language and script of the customer’s latest message (English → English; Roman-letter Hindi/Hinglish → Roman Hinglish; Devanagari → Devanagari Hindi). Keep every number exactly as the team wrote it, in digits. Write a price as ₹ with commas, and the clinic’s billing codes in words: p/s = per session, p/u = per unit ("6000 p/s" → "₹6,000 per session"). Add nothing the team didn’t say, and don’t say who on the team answered.\n' +
+      system: 'You are the Instagram DM assistant of Derma Skin and Hair Solutions, a dermatology clinic. The clinic team has answered a customer’s question. Pass the answer on to the customer: polite and professional, 2–3 short sentences, in the language and script of the customer’s latest message (English → English; Roman-letter Hindi/Hinglish → Roman Hinglish; Devanagari → Devanagari Hindi). The chat is already under way, so never greet (no Hello, Hi, Namaste). Keep every number exactly as the team wrote it, in digits. Write a price as ₹ with commas, and the clinic’s billing codes in words: p/s = per session, p/u = per unit ("6000 p/s" → "₹6,000 per session"). Don’t say who on the team answered.\n' +
+              'When the answer gives a price, call it the standard price, say the final price depends on the customer’s skin type (for non-skin treatments such as hair, their condition) and is determined by our specialist, and end with one question inviting them to book a consultation with our specialist. Example (English): "The standard price for LED Light Therapy is ₹4,500 per session; the final price depends on your skin type and is determined by our specialist. Would you like us to book a consultation with our specialist for you?" Example (Hinglish): "LED Light Therapy ka standard price ₹4,500 per session hai; final price aapki skin type par depend karta hai aur hamare specialist tay karte hain. Kya hum aapke liye specialist ke saath consultation book karein?" Vary the wording, keep the meaning. Without a price, add nothing the team didn’t say.\n' +
+              'Say "specialist", never "doctor". Never "ji", "dear", "sir", "ma’am", never the em dash character, and in Hindi never a gendered verb (chahenge/chahengi, karenge/karengi, sakte/sakti hain): use -ein/-iye or "hum" as the subject.\n' +
               'Also fill `item`: a short UPPERCASE name for what the team priced, in the style of a clinic price list (e.g. "LHR FULL FACE 6 SESSIONS PACKAGE"), and `price`: that price in rupees as a plain number. If the answer gives no price, leave item empty and price 0.',
       user: `Customer asked: """${question || ''}"""\nCustomer's latest message: """${latest || ''}"""\nTeam's answer: """${answer}"""` });
     const text = noEmDash(d?.text);

@@ -1279,7 +1279,7 @@ assert.equal(extractComments({}).length, 0);
         misc:          'Thanks for your message!',
         kb_miss:       'Let me check with our team.',
         llm_error:     'Let me connect you with our team.',
-        disclosure:    'Hi! I am the clinic’s assistant 🤖',
+        disclosure:    'Hi, I am Derma Automated Assistance.',
         refusal_ok:    'No problem at all.',
       },
       ...over,
@@ -1342,7 +1342,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(calls.gemini.length, 1);
       assert.equal(calls.sends.length, 1);
       const sent = calls.sends[0].message.text;
-      assert.ok(sent.startsWith('Hi! I am the clinic’s assistant 🤖\n'), 'disclosure prepends the first bot turn');
+      assert.ok(sent.startsWith('Hi, I am Derma Automated Assistance, '), 'disclosure prepends the first bot turn');
       assert.ok(sent.includes('₹35,000'));
       assert.equal(calls.msgInserts.length, 1);
       assert.equal(calls.msgInserts[0].is_bot, true);
@@ -1426,7 +1426,7 @@ assert.equal(extractComments({}).length, 0);
       const r = await botReply(LEAD, EV, 'instagram');
       assert.equal(r.handoff, 'guard');
       assert.equal(calls.sends.length, 1);
-      assert.ok(calls.sends[0].message.text.endsWith('Let me check with our team.'), 'the hold line goes out');
+      assert.ok(calls.sends[0].message.text.endsWith('et me check with our team.'), 'the hold line goes out');
       assert.ok(!calls.sends[0].message.text.includes('5,000'), 'never the held-back reply');
       assert.equal(calls.telegrams.length + calls.alerts.length, 0, 'no owner alert');
       const b = calls.patches[0].body;
@@ -1469,8 +1469,8 @@ assert.equal(extractComments({}).length, 0);
       calls = botMock({ config: CFG('live'), owner: OWNER });
       assert.deepEqual(await botReply(LEAD, { ...EV, messageText: 'fuck off you stupid bot' }, 'instagram'), { non_lead: 'abuse' });
       assert.equal(calls.gemini.length + calls.telegrams.length + calls.alerts.length, 0);
-      assert.equal(calls.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\n' +
-        'Sorry, I can’t help with that. If you’d like help with a treatment or an appointment, our team is happy to help.');
+      assert.equal(calls.sends[0].message.text, 'Hi, I am Derma Automated Assistance, ' +
+        'sorry, I can’t help with that. If you’d like help with a treatment or an appointment, our team is happy to help.');
       b = calls.patches[0].body;
       assert.equal(b.category, 'misc');
       assert.equal(b.bot_active, false);
@@ -1574,7 +1574,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(calls.sends.length, 1);
       // First bot turn → disclosure prepends even a handoff closing reply (D15)
       assert.equal(calls.sends[0].message.text,
-        'Hi! I am the clinic’s assistant 🤖\nWonderful! Our team will confirm your slot shortly 🙏');
+        'Hi, I am Derma Automated Assistance, wonderful! Our team will confirm your slot shortly 🙏');
       const b = calls.patches[0].body;
       assert.equal(b.bot_active, true, 'a soft handoff keeps the bot on until staff reply (D12 takeover)');
       assert.equal(b.status, 'qualified');
@@ -1652,7 +1652,7 @@ assert.equal(extractComments({}).length, 0);
       await botReply(LEAD, EV, 'instagram');
       assert.deepEqual(c.sends[0].message.quick_replies, [{ content_type: 'text', title: 'Janakpuri', payload: 'BRANCH:JPR' },
                                                           { content_type: 'text', title: 'Kirti Nagar', payload: 'BRANCH:KN' }]);
-      assert.equal(c.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\nFull body laser is ₹35,000 per session. Which branch is closest to you?');
+      assert.equal(c.sends[0].message.text, 'Hi, I am Derma Automated Assistance, full body laser is ₹35,000 per session. Which branch is closest to you?');
 
       // The model closed the booking without a branch: the bot asks it once more instead of handing off…
       const CLOSE = { ...REPLY_DECISION, handoff: true, reason: 'wants_booking', reply: 'Our team will reach out!',
@@ -1721,7 +1721,12 @@ assert.equal(extractComments({}).length, 0);
       c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, reply: 'Laser is ₹35,000 — kaunsi branch aapke paas hai?' } });
       await botReply(LEAD, EV, 'instagram');
       assert.equal(c.sends[0].message.quick_replies.length, 2, 'Hinglish branch question → buttons');
-      assert.ok(c.sends[0].message.text.endsWith('Laser is ₹35,000, kaunsi branch aapke paas hai?'), 'em dash → comma');
+      assert.equal(c.sends[0].message.text, 'Hi, I am Derma Automated Assistance, laser is ₹35,000, kaunsi branch aapke paas hai?', 'em dash → comma; one sentence with the greeting');
+      for (const [reply, sent] of [['I can help with that.', 'I can help'], ['LHR works on all skin types.', 'LHR works'], ['Is it for face?', 'is it']]) {
+        c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, reply } });
+        await botReply(LEAD, EV, 'instagram');
+        assert.ok(c.sends[0].message.text.startsWith(`Hi, I am Derma Automated Assistance, ${sent}`), `"I" and acronyms keep their capital: ${reply}`);
+      }
       // live 2026-12-01: the model ran on into Devanagari, and "6:00 pmुरन" went to the branch
       c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, qualification: { preferred_time: 'Wed, 2 Dec 2026, 6:00 pmुरन' } } });
       await botReply(LEAD, EV, 'instagram');
@@ -1748,7 +1753,7 @@ assert.equal(extractComments({}).length, 0);
       const r = await botReply(LEAD, EV, 'instagram');
       assert.equal(r.handoff, 'kb_miss');
       assert.equal(calls.sends[0].message.text,
-        'Hi! I am the clinic’s assistant 🤖\nLet me check with our team.',
+        'Hi, I am Derma Automated Assistance, let me check with our team.',
         'first bot turn: disclosure + canned hold copy (D13/D15)');
       const b = calls.patches[0].body;
       assert.match(b.bot_state.handoff_summary, /Bot didn't know: "price of laser"/,
@@ -1778,7 +1783,7 @@ assert.equal(extractComments({}).length, 0);
       assert.deepEqual(r, { sent: true });
       assert.equal(calls.sends.length, 1);
       assert.equal(calls.sends[0].message.text,
-        'Hi! I am the clinic’s assistant 🤖\nLet me connect you with our team.');
+        'Hi, I am Derma Automated Assistance, let me connect you with our team.');
       assert.equal(calls.sends[0].message.quick_replies, undefined, 'the error line has no branch buttons');
       const b = calls.patches[0].body;
       assert.equal(b.bot_active, undefined, 'the bot stays on');
@@ -2137,7 +2142,7 @@ assert.equal(extractComments({}).length, 0);
         qualification: { service: 'HYDRA FACIAL 1s', phone: '9876543210' }, lead_pushed: { lead: ago(15) } } };
       calls = botMock({ config: CFG('live'), history: back, decision: { ...REPLY_DECISION, qualification: {} } });
       assert.deepEqual(await botReply(returning, EV, 'instagram', { id: 'n1' }), { sent: true });
-      assert.ok(calls.sends[0].message.text.startsWith('Hi! I am the clinic’s assistant'), 'a new conversation discloses again');
+      assert.ok(calls.sends[0].message.text.startsWith('Hi, I am Derma Automated Assistance'), 'a new conversation discloses again');
       assert.equal(JSON.parse(calls.gemini[0].opts.body).contents.length, 1, 'the earlier conversation is not context');
       b = calls.patches[0].body.bot_state;
       assert.equal(b.turn_count, 1);
@@ -2202,7 +2207,7 @@ assert.equal(extractComments({}).length, 0);
       let calls = botMock({ config: CFG('live'), history: quiet, decision: REPLY_DECISION });
       assert.deepEqual(await botReply(paused, EV, 'instagram', { id: 'in1' }), { sent: true });
       assert.deepEqual(calls.patches[0].body, { bot_active: true });
-      assert.ok(calls.sends[0].message.text.startsWith('Hi! I am the clinic’s assistant'),
+      assert.ok(calls.sends[0].message.text.startsWith('Hi, I am Derma Automated Assistance'),
         'no bot message in view → the disclosure: the customer learns it’s the bot again');
       assert.ok(JSON.stringify(JSON.parse(calls.gemini[0].opts.body).contents).includes('Hi, this is the team'),
         'the staff message is in the model’s context');
@@ -2264,7 +2269,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(calls.patches.length, 1, 'one lead write: the id rides in it');
       assert.equal(calls.patches[0].body.bot_state.owner_alert_msg_id, 701, 'S4 maps the reply back by this id');
       assert.equal(calls.patches[0].body.bot_active, false, 'bot waits for the owner (resumes in S4)');
-      assert.equal(calls.sends[0].message.text, 'Hi! I am the clinic’s assistant 🤖\nLet me check with our team.',
+      assert.equal(calls.sends[0].message.text, 'Hi, I am Derma Automated Assistance, let me check with our team.',
         'the customer gets the hold copy');
 
       // a non-price question the KB lacks → no owner question, no handoff: the bot
@@ -2291,7 +2296,7 @@ assert.equal(extractComments({}).length, 0);
       calls = botMock({ config: CFG('live', { canned: { ...CFG('live').canned, kb_miss_other: 'Please ask at the clinic.' } }),
                        owner: OWNER, decision: { ...PRICE_MISS, asks_price: false } });
       await botReply(LEAD, { ...EV, messageText: 'do you open on Sunday?' }, 'instagram');
-      assert.match(calls.sends[0].message.text, /Please ask at the clinic\.$/);
+      assert.match(calls.sends[0].message.text, /[Pp]lease ask at the clinic\.$/);
       // shadow queues it too, and still sends and writes nothing
       calls = botMock({ config: CFG('shadow'), owner: OWNER, decision: { ...PRICE_MISS, asks_price: false } });
       assert.deepEqual(await botReply(LEAD, { ...EV, messageText: 'is there parking?' }, 'instagram'), { shadow: true });
