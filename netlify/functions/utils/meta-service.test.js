@@ -542,7 +542,7 @@ assert.equal(extractComments({}).length, 0);
   ok('Results ki guarantee nahi de sakte'); ok('There is no guarantee, results vary');
   no('length', 'a'.repeat(801)); ok('a'.repeat(800));
   no('script', 'tomorrow 3pm오후 3시');
-  ok('Thank you! Our team will contact you soon to confirm your consultation. 🙏');   // closingTurn's copy
+  ok('Our team will get in touch as soon as possible. Is there anything else I can help you with?');   // closingTurn's copy
 
   const cfg = { kb: { entries: [{ type: 'service', key: 'HYDRA FACIAL 1s', price: 3000 }] } };
   const turn = (reply, over = {}) => ({ category: 'lead', is_medical: false, handoff: false, reason: 'wants_booking', reply, ...over });
@@ -767,7 +767,7 @@ assert.equal(extractComments({}).length, 0);
       // qualification is written last (alphabetical put it before reply, and it looped there)
       assert.deepEqual(sent[0].generationConfig.responseSchema.propertyOrdering.slice(-2), ['reply', 'qualification']);
       assert.match(sent[0].systemInstruction.parts[0].text,
-        /ask for the rest in ONE question, in your own words: which branch is closest to them, the day and time that suits them, and their phone number/);
+        /ask in ONE question, in your own words, for their location and phone number[^\n]*name our three branches[^\n]*Never ask for a day or time\./);
 
       // empty candidates → throws
       global.fetch = async () => ({ ok: true, json: async () => ({ candidates: [] }) });
@@ -1572,9 +1572,15 @@ assert.equal(extractComments({}).length, 0);
       const r = await botReply(LEAD, EV, 'instagram');
       assert.equal(r.handoff, 'qualified');
       assert.equal(calls.sends.length, 1);
-      // First bot turn → disclosure prepends even a handoff closing reply (D15)
+      // First bot turn → disclosure prepends even a handoff closing reply (D15); with the
+      // number in hand the close is the fixed copy (asked 2026-12-01)
       assert.equal(calls.sends[0].message.text,
-        'Hi, I am Derma Automated Assistance, wonderful! Our team will confirm your slot shortly 🙏');
+        'Hi, I am Derma Automated Assistance, our team will get in touch as soon as possible. Is there anything else I can help you with?');
+      // …unless the customer asked something too: the model's reply answers it
+      const asked = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, handoff: true, reason: 'qualified',
+                                                               reply: 'Yes, parking is available. Our team will call you.' } });
+      await botReply(LEAD, { ...EV, messageText: '9876543210, is parking available?' }, 'instagram');
+      assert.ok(asked.sends[0].message.text.endsWith('yes, parking is available. Our team will call you.'));
       const b = calls.patches[0].body;
       assert.equal(b.bot_active, true, 'a soft handoff keeps the bot on until staff reply (D12 takeover)');
       assert.equal(b.status, 'qualified');
@@ -1673,7 +1679,7 @@ assert.equal(extractComments({}).length, 0);
       r = await botReply({ ...LEAD, bot_state: asked }, { ...EV, messageText: 'kirti nagar' }, 'instagram');
       assert.equal(r.handoff, 'qualified');
       assert.equal(c.gemini.length, 0, 'no model call');
-      assert.equal(c.sends[0].message.text, 'Thank you! Our team will contact you soon to confirm your consultation. 🙏');
+      assert.equal(c.sends[0].message.text, 'Our team will get in touch as soon as possible. Is there anything else I can help you with?');
       assert.equal(c.patches[0].body.bot_state.qualification.branch, 'Kirti Nagar');
       // …and only once: skipped again, the handoff goes ahead without one.
       c = botMock({ config: WA, history: [LISTED], decision: CLOSE });
@@ -1690,7 +1696,7 @@ assert.equal(extractComments({}).length, 0);
       let r = await botReply(KNOWN, { ...EV, messageText: '98765 43210' }, 'instagram');
       assert.equal(r.handoff, 'qualified');
       assert.equal(c.gemini.length, 0, 'no model call');
-      assert.equal(c.sends[0].message.text, 'Thank you! Our team will contact you soon to confirm your consultation. 🙏');
+      assert.equal(c.sends[0].message.text, 'Our team will get in touch as soon as possible. Is there anything else I can help you with?');
       assert.equal(c.patches[0].body.bot_state.qualification.phone, '9876543210');
       c = botMock({ config: CFG('live', { canned: { ...CFG('live').canned, qualified: 'Shukriya! 🙏' } }),
                    history: [{ id: 'b1', direction: 'outgoing', is_bot: true, message: 'Your WhatsApp number?' }] });
