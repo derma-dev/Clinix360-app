@@ -1726,6 +1726,16 @@ assert.equal(extractComments({}).length, 0);
       c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, qualification: { preferred_time: 'Wed, 2 Dec 2026, 6:00 pmुरन' } } });
       await botReply(LEAD, EV, 'instagram');
       assert.equal(c.patches[0].body.bot_state.qualification.preferred_time, 'Wed, 2 Dec 2026, 6:00 pm');
+      // live 2026-12-01: words after the time went to the branch too
+      for (const [said, kept] of [
+        ['Wed, 2 Dec 2026, 3:00 pm buje tak ke liye slot request ki gayi hai, 3:00 pm ke aas-paas time theek rahega', 'Wed, 2 Dec 2026, 3:00 pm'],
+        ['Thu, 3 Dec 2026, 3 to 5 pm, any time works', 'Thu, 3 Dec 2026, 3 to 5 pm'],
+        ['Sat, 21 Nov 2026, evening ke aas paas', 'Sat, 21 Nov 2026, evening'],
+        ['Saturday evening', 'Saturday evening']]) {
+        c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, qualification: { preferred_time: said } } });
+        await botReply(LEAD, EV, 'instagram');
+        assert.equal(c.patches[0].body.bot_state.qualification.preferred_time, kept);
+      }
     }
 
     // 9) price kb_miss → canned hold copy + handoff; the missed question rides in the
