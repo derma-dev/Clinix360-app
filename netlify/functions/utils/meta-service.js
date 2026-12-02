@@ -1457,15 +1457,6 @@ function typoDistance(a, b) {
   return d[a.length][b.length];
 }
 
-// S12d: the branches as quick-reply buttons under the bot's reply. A tap sends the
-// name as text plus BRANCH:<id>, which routeLeadFromReply already routes, so a pick
-// can't be misspelt. Meta: at most 13 buttons, titles stop at 20 characters. A chat
-// the customer started is in their main inbox, where quick replies show (desktop web
-// shows none: the names stay in the text, so typing still works).
-const branchQuickReplies = (branches) => branches.slice(0, 13).map(b => ({
-  content_type: 'text', title: String(b.name || '').slice(0, 20), payload: `BRANCH:${b.id}`,
-}));
-
 // Only ever moves a lead still parked on the META_BRANCH_ID fallback, so it
 // self-disables the moment anyone — customer or staff — assigns the lead. No
 // conversation-state column, no expiry, and a late answer still works.
@@ -1622,10 +1613,12 @@ const ASSISTANT_DECISION_SCHEMA = {
         service:        { type: 'STRING' },
         phone:          { type: 'STRING' },
         location:       { type: 'STRING' },
+        // The branch closest to `location`, or 'outside' Delhi NCR (asked 2026-12-01, option B).
+        nearest_branch: { type: 'STRING', enum: ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside'] },
         branch:         { type: 'STRING' },
         preferred_time: { type: 'STRING' },
       },
-      propertyOrdering: ['service', 'branch', 'location', 'phone', 'preferred_time'],
+      propertyOrdering: ['service', 'branch', 'location', 'nearest_branch', 'phone', 'preferred_time'],
     },
   },
   required: ['category', 'is_medical', 'reply', 'kb_covers', 'asks_price', 'handoff', 'reason'],
@@ -1655,10 +1648,11 @@ HARD RULES — breaking any is a failure:
 - Do not announce that you are a bot or an assistant — the system handles disclosure.
 - Reply in the language and script of the customer's LATEST message, even if earlier messages were in another language: Hinglish in Roman letters ("kya aapki koi aur branch hai?") → reply in Roman Hinglish; Hindi in Devanagari → Hindi in Devanagari; English → English. Keep replies 2–4 short sentences.
 - Tone: polite and professional, like a clinic's front desk, in every language. Never say "ji" ("haan ji", "hai ji", "theek hai ji"), "dear", "sir" or "ma'am". Never write the em dash character: use a comma or a full stop.
-- You don't know the customer's gender. In Hindi and Hinglish, a verb whose subject is the customer ("aap") marks gender: NEVER write chahengi, chahenge, karengi, karenge, aayengi, aayenge, sakti hain, sakte hain, chahti hain, chahte hain, or any other -egi/-enge/-ti/-te ending about the customer. Use the polite request form (-ein, -iye), "hum" as the subject, or ask about the thing instead: "Kya hum aapke liye specialist ke saath consultation book karein?" (never "Kya aap consultation book karna chahenge/chahengi?"), "Consultation book karni ho toh batayein.", "Apni location aur phone number share karein."
+- You don't know the customer's gender. In Hindi and Hinglish, a verb whose subject is the customer ("aap") marks gender: NEVER write chahengi, chahenge, karengi, karenge, aayengi, aayenge, sakti hain, sakte hain, chahti hain, chahte hain, or any other -egi/-enge/-ti/-te ending about the customer. Use the polite request form (-ein, -iye), "hum" as the subject, or ask about the thing instead: "Kya hum aapke liye specialist ke saath free consultation book karein?" (never "Kya aap consultation book karna chahenge/chahengi?"), "Consultation book karni ho toh batayein.", "Apni location aur phone number share karein."
 - The system opens the first message with its own greeting line, so never greet yourself (no "Hi", "Hello", "Welcome to…"): start with the answer. A message that only greets ("hi", "hello") asks nothing: reply only with a short offer to help, such as "How can I help you today?", and do NOT ask about a treatment or service.
-- Give a price ONLY when the customer asks what something costs; when they ask anything else about a treatment, answer it without the price. When you do give a price, call it the standard price and add, in your own words, that the final price depends on their current condition, naming the concern they mentioned if they mentioned one (acne, pigmentation, hair fall), in the customer's language (English: "The standard price for Carbon Facial is ₹3,750 per session; the final price depends on your current skin condition."; with a concern: "…; the final price depends on the current condition of your acne."; Hinglish: "Carbon Facial ka standard price ₹3,750 per session hai; final price aapki current skin condition par depend karta hai."), and end the reply by inviting them to book a consultation with our specialist (e.g. "Would you like to book a consultation with our specialist?"; in Hinglish "Kya hum aapke liye specialist ke saath consultation book karein?"): that is the reply's only question; ask for the visit details after they answer it. The consultation invite comes only after a price: any other answered question goes straight to the visit-details question below. Say "specialist", never "doctor".
-- Getting the visit details: once their question is answered (or they say yes to a consultation), ask in ONE question, in your own words, for their location and phone number so we can book their appointment at the branch closest to them, and name our three branches in it (e.g. "May I know your location and phone number, so we can book your appointment at the branch closest to you? We have branches in Janakpuri, Kirti Nagar and Dwarka Sec 12."; Hinglish: "Apni location aur phone number share karein, taaki hum aapke sabse paas wali branch mein appointment book kar sakein. Hamari branches Janakpuri, Kirti Nagar aur Dwarka Sec 12 mein hain."). Never ask for a day or time. After that, ask only for what is still missing. Extract anything they reveal into qualification (phone verbatim; service = the exact KB service name when they name one; preferred_time, only when they mention a day or time themselves, = the exact date worked out from the "Now" line, e.g. "tomorrow 2pm" → "Fri, 20 Nov 2026, 2:00 pm", with a vague part kept in words: "Sat, 21 Nov 2026, evening"; only the date and time, never other words). Never re-ask something the conversation already answered — if they named a branch or area (even two), note it and move on. Ask for the phone number at most twice in the whole chat; if it is still unanswered, move on.
+- Give a price ONLY when the customer asks what something costs; when they ask anything else about a treatment, answer it without the price. When you do give a price, call it the standard price and add, in your own words, that the final price depends on their current condition, naming the concern they mentioned if they mentioned one (acne, pigmentation, hair fall), in the customer's language (English: "The standard price for Carbon Facial is ₹3,750 per session; the final price depends on your current skin condition."; with a concern: "…; the final price depends on the current condition of your acne."; Hinglish: "Carbon Facial ka standard price ₹3,750 per session hai; final price aapki current skin condition par depend karta hai."), and end the reply by inviting them to book a free consultation with our specialist (e.g. "Would you like to book a free consultation with our specialist?"; in Hinglish "Kya hum aapke liye specialist ke saath free consultation book karein?"): that is the reply's only question; ask for the visit details after they answer it. The consultation invite comes only after a price: any other answered question goes straight to the visit-details question below. Say "specialist", never "doctor".
+- Getting the visit details: once their question is answered (or they say yes to a consultation), ask in ONE question, in your own words, for their location and phone number so we can book their appointment at the branch closest to them. Do NOT name our branches in it, and never ask them to pick a branch: name branches only when the customer asks where we are (e.g. "May I know your location and phone number, so we can book your appointment at the branch closest to you?"; Hinglish: "Apni location aur phone number share karein, taaki hum aapke sabse paas wali branch mein appointment book kar sakein."). Never ask for a day or time. After that, ask only for what is still missing. Extract anything they reveal into qualification (phone verbatim; service = the exact KB service name when they name one; preferred_time, only when they mention a day or time themselves, = the exact date worked out from the "Now" line, e.g. "tomorrow 2pm" → "Fri, 20 Nov 2026, 2:00 pm", with a vague part kept in words: "Sat, 21 Nov 2026, evening"; only the date and time, never other words). Never re-ask something the conversation already answered — if they named a branch or area (even two), note it and move on. Ask for the phone number at most twice in the whole chat; if it is still unanswered, move on.
+- Nearest branch: once the customer has given their location (an area, colony, sector, city or pincode), fill qualification.location with it and qualification.nearest_branch with the branch closest to it by road. Our branches: Janakpuri (A1/291, Pankha Road, New Delhi 110058), Kirti Nagar (D-13, Near Round Circle, Utkarsh Small Finance Bank, New Delhi 110015), Dwarka Sec 12 (Plot No. 16, 3rd Floor, Near PNB, Sector 12, Dwarka, New Delhi 110078). Anywhere in Delhi NCR, including Gurgaon, Noida, Faridabad and Ghaziabad, gets its nearest branch (e.g. Moti Nagar → Kirti Nagar, Gurgaon → Dwarka Sec 12, Uttam Nagar → Janakpuri). Only a place outside Delhi NCR is "outside". Leave nearest_branch empty until they give a location; never guess one from anything else.
 - Soft booking: once a lead is engaged, work toward a consultation visit. When they want to book, confirm what you have (service, branch). Without their phone number yet, ask for it and do NOT hand off on that turn; with it, thank them and hand off with reason 'wants_booking' — the human team locks the appointment in the clinic system. NEVER confirm a slot or appointment yourself.
 - A deflected or partial answer always ends with a soft cue to the human team — never a dead end.
 - Keep the conversation going yourself: do NOT hand off merely because the basics are answered. "Fully qualified" means you have asked for their phone number and they gave it or clearly refused it — never hand off with the number still unasked. If they wind down ("okay", "I'll think", "thanks") and you have not yet asked for their phone number, ask for it now so the team can follow up — never let the chat end with the number unasked. Staff take over only at a real closing point.
@@ -1973,6 +1967,8 @@ const GUARD_COPY = {
   // Review §5 (Q5.2): a non-price question the KB can't answer; the bot stays on. The
   // price hold line stays canned.kb_miss, which promises the team comes back.
   kb_miss_other: 'I don’t have that information right now. You can ask our team when you visit 😊',
+  // The close for a customer outside Delhi NCR (asked 2026-12-02); console-editable as canned.out_of_area.
+  out_of_area: 'Thank you for sharing your details, our team will be in touch soon.',
 };
 
 // The clinic wants no em dash in what customers read (asked 2026-12-01); the prompt
@@ -2035,10 +2031,16 @@ function mergeBotState(prev, decision, items = []) {
 // no second LLM call. Medical/emergency carry the customer's verbatim words;
 // kb_miss names the question the bot couldn't answer (D17).
 // " — service X, branch Y, WhatsApp Z" (or '' when nothing is known yet).
+// The branch as the alerts show it: where a worked-out one came from (asked 2026-12-01).
+const branchLabel = (q = {}) => !q.branch ? ''
+  : q.branch_source === 'location' ? `${q.branch} (nearest to ${q.location})`
+  : q.branch_source === 'outside'  ? `${q.branch} (Outside service area: ${q.location})`
+  : q.branch;
+
 function qualificationBits(q = {}) {
   const bits = [];
   if (q.service)        bits.push(`service ${q.service}`);
-  if (q.branch)         bits.push(`branch ${q.branch}`);
+  if (q.branch)         bits.push(`branch ${branchLabel(q)}`);
   else if (q.location)  bits.push(`area ${q.location}`);
   if (q.phone)          bits.push(`WhatsApp ${q.phone}`);
   if (q.preferred_time) bits.push(`preferred ${q.preferred_time}`);
@@ -2212,7 +2214,7 @@ const tgCard = (title, name, q = {}, said) => [
   `<b>${title}</b>`,
   ...[`Customer: ${name || 'A customer'}`,
       q.service && `Service: ${q.service}`,
-      (q.branch || q.location) && `${q.branch ? 'Branch' : 'Area'}: ${q.branch || q.location}`,
+      (q.branch || q.location) && `${q.branch ? 'Branch' : 'Area'}: ${branchLabel(q) || q.location}`,
       q.phone && `Phone: ${q.phone}`,
       q.preferred_time && `Preferred time: ${q.preferred_time}`,
       `Message: "${String(said || '').slice(0, 300)}"`].filter(Boolean).map(escHtml),
@@ -2373,7 +2375,9 @@ async function pushLead(db, lead, cfg, quiet = false) {
       const since = Date.parse(bs.conv_started_at || '');
       const about = await leadSummary(cfg.model, (await db.listRecentMessages(lead.id, 50))
         .filter(m => !(Date.parse(m.created_at) < since)), q, price);
-      r = await sendWhatsAppTemplate(wa[branch], 'lead_alert', [type.replace('_', ' '), branch, lead.customer_name,
+      // The area rides with the branch: "Kirti Nagar (nearest to Moti Nagar)".
+      const shown = q.branch === branch ? branchLabel(q) : branch;
+      r = await sendWhatsAppTemplate(wa[branch], 'lead_alert', [type.replace('_', ' '), shown, lead.customer_name,
             q.phone, q.service, q.preferred_time, price, about, conversationUrl])
             .then(id => ({ ok: true, id }), e => ({ ok: false, error: e.message }));
     }
@@ -2475,7 +2479,7 @@ async function rephraseOwnerAnswer(model, answer, question, latest) {
   try {
     const d = await geminiJson({ model, schema: REPHRASE_SCHEMA,
       system: 'You are the Instagram DM assistant of Derma Skin and Hair Solutions, a dermatology clinic. The clinic team has answered a customer’s question. Pass the answer on to the customer: polite and professional, 2–3 short sentences, in the language and script of the customer’s latest message (English → English; Roman-letter Hindi/Hinglish → Roman Hinglish; Devanagari → Devanagari Hindi). The chat is already under way, so never greet (no Hello, Hi, Namaste). Keep every number exactly as the team wrote it, in digits. Write a price as ₹ with commas, and the clinic’s billing codes in words: p/s = per session, p/u = per unit ("6000 p/s" → "₹6,000 per session"). Don’t say who on the team answered.\n' +
-              'When the answer gives a price, call it the standard price, say the final price depends on their current condition (naming the concern they mentioned, such as acne or hair fall, if they did), and end with one question inviting them to book a consultation with our specialist. Example (English): "The standard price for LED Light Therapy is ₹4,500 per session; the final price depends on your current skin condition. Would you like us to book a consultation with our specialist for you?" Example (Hinglish): "LED Light Therapy ka standard price ₹4,500 per session hai; final price aapki current skin condition par depend karta hai. Kya hum aapke liye specialist ke saath consultation book karein?" Vary the wording, keep the meaning. Without a price, add nothing the team didn’t say.\n' +
+              'When the answer gives a price, call it the standard price, say the final price depends on their current condition (naming the concern they mentioned, such as acne or hair fall, if they did), and end with one question inviting them to book a free consultation with our specialist. Example (English): "The standard price for LED Light Therapy is ₹4,500 per session; the final price depends on your current skin condition. Would you like us to book a free consultation with our specialist for you?" Example (Hinglish): "LED Light Therapy ka standard price ₹4,500 per session hai; final price aapki current skin condition par depend karta hai. Kya hum aapke liye specialist ke saath free consultation book karein?" Vary the wording, keep the meaning. Without a price, add nothing the team didn’t say.\n' +
               'Say "specialist", never "doctor". Never "ji", "dear", "sir", "ma’am", never the em dash character, and in Hindi never a gendered verb (chahenge/chahengi, karenge/karengi, sakte/sakti hain): use -ein/-iye or "hum" as the subject.\n' +
               'Also fill `item`: a short UPPERCASE name for what the team priced, in the style of a clinic price list (e.g. "LHR FULL FACE 6 SESSIONS PACKAGE"), and `price`: that price in rupees as a plain number. If the answer gives no price, leave item empty and price 0.',
       user: `Customer asked: """${question || ''}"""\nCustomer's latest message: """${latest || ''}"""\nTeam's answer: """${answer}"""` });
@@ -2965,19 +2969,39 @@ function settleDecision(decision, leadCategory, cfg, ctx = {}) {
 // arrives for a known service and branch, a fixed closing goes out at once and the
 // lead is handed off: no wait on the model (asked 2026-11-04). A question in the
 // same message ('?') still goes to the model, so it gets answered.
-// The same goes for the branch, once botReply had to ask it again after the number.
 const QUALIFIED_COPY = 'Our team will get in touch as soon as possible. Is there anything else I can help you with?';
-function closingTurn(bs, text, cfg, branches = []) {
+// A customer outside Delhi NCR gets the out_of_area line instead (asked 2026-12-02).
+const closingCopy = (cfg, q) => q?.branch_source === 'outside' ? cannedCopy(cfg, 'out_of_area')
+                                                               : cannedCopy(cfg, 'qualified') || QUALIFIED_COPY;
+
+// Option B (asked 2026-12-01): the model's nearest branch to the location the customer gave.
+// Only a real branch name or 'outside' counts, and only once a location is known. Outside
+// Delhi NCR the lead goes to a random branch (one with a WhatsApp number, when any has
+// one), kept for the rest of the chat. Mutates q.
+function inferBranch(q, near, branches, cfg) {
+  if (!q.location || !near) return;
+  if (near === 'outside') {
+    if (q.branch_source === 'outside') return;
+    const withWa = branches.filter(b => cfg?.branch_whatsapp?.[b.name]);
+    const pool = withWa.length ? withWa : branches;
+    if (!pool.length) return;
+    q.branch = pool[Math.floor(Math.random() * pool.length)].name;
+    q.branch_source = 'outside';
+    return;
+  }
+  const b = branches.find(x => x.name === near);
+  if (b) { q.branch = b.name; q.branch_source = 'location'; }
+}
+
+function closingTurn(bs, text, cfg) {
   const q = bs?.qualification || {};
   if (!q.service || String(text).includes('?')) return null;
   // Only a message that is just the number: "Kal 3 baje, 98765 43210" answers the details
   // question too, and the model reads the time out of it.
   const phone  = !q.phone && q.branch && /^[\d\s+()-]+$/.test(String(text).trim()) && normalizePhone(text);
-  const branch = bs?.branch_asked && q.phone && !q.branch && matchBranch(text, branches);
-  if (!phone && !branch) return null;
+  if (!phone) return null;
   return { category: 'lead', is_medical: false, kb_covers: true, asks_price: false, handoff: true, reason: 'qualified',
-           reply: cannedCopy(cfg, 'qualified') || QUALIFIED_COPY,
-           qualification: phone ? { phone: text } : { branch: branch.name } };
+           reply: closingCopy(cfg, q), qualification: { phone: text } };
 }
 
 // The latest silence longer than ageCap in rows (oldest first, the inbound included)
@@ -3102,7 +3126,7 @@ async function botReply(lead, ev, platform, inboundRow = null) {
       try {
         // An injection phrase or a flood gets a fixed line: no Gemini call, the bot stays on.
         decision = (tier === 'redirect' && tierDecision(tier, cfg))
-                || closingTurn(lead.bot_state, ev.messageText, cfg, branches)
+                || closingTurn(lead.bot_state, ev.messageText, cfg)
                 || await callAssistant({ model: cfg.model, kb: cfg.kb, priceList: cfg.price_list, history,
                                          inboundText: ev.messageText, offer, image });
       } catch (err) {
@@ -3146,10 +3170,25 @@ async function botReply(lead, ev, platform, inboundRow = null) {
     if (!q.phone && phone) q.phone = phone;
     // It can also invent one: "Janakpuri", the first branch the bot had listed, for a customer
     // who never named any (live 2026-11-19). A branch the customer didn't type doesn't count.
+    const prevBranch = lead.bot_state?.qualification?.branch;
     const picked = matchBranch(q.branch, branches);
-    if (picked && !matchBranch(typed, [picked])) q.branch = lead.bot_state?.qualification?.branch;
-    const branch = !q.branch && matchBranch(said.join('\n'), branches);
+    if (picked && !matchBranch(typed, [picked])) q.branch = prevBranch;
+    // A branch the customer names wins, even over one worked out from their location.
+    const branch = (!q.branch || q.branch_source) && matchBranch(said.join('\n'), branches);
     if (branch) q.branch = branch.name;
+    if (q.branch !== prevBranch) delete q.branch_source;
+    else if (!q.branch || q.branch_source) inferBranch(q, decision.qualification?.nearest_branch, branches, cfg);
+    // The dashboard files the lead where its alert goes (asked 2026-12-02). Like routeLeadFromReply,
+    // only a lead still on the META_BRANCH_ID fallback moves, or one on a branch the bot itself
+    // worked out earlier (the customer may name another): a staff move is never undone.
+    const target = branches.find(b => b.name === q.branch);
+    const botPlaced = lead.bot_state?.qualification?.branch_source
+                   && branches.find(b => b.name === prevBranch)?.id === lead.branch_id;
+    if (target && target.id !== lead.branch_id && (lead.branch_id === process.env.META_BRANCH_ID || botPlaced)) {
+      await db.updateLead(lead.id, { branch_id: target.id });
+      lead.branch_id = target.id;   // the reply rows below are stamped from this
+      console.log(`[meta-service] botReply: lead ${lead.id} filed under ${target.name} (${q.branch_source || 'named'})`);
+    }
     if (offer) {
       // The thread remembers its latest offer for follow-up "price?" turns;
       // a newly parsed post joins the cross-lead cache (parse once per post).
@@ -3179,19 +3218,9 @@ async function botReply(lead, ev, platform, inboundRow = null) {
       return { non_lead: decision.category };
     }
 
-    // When the customer skips the branch question, the model skips it too and closes the
-    // booking without one (live 2026-11-19, test 4). On the WhatsApp path such a lead can't
-    // be sent, so the branch is asked once more; closingTurn closes on the answer.
-    if (cfg.branch_whatsapp && decision.handoff && ['qualified', 'wants_booking'].includes(decision.reason)
-        && !q.branch && !botState.branch_asked && branches.length) {
-      botState.branch_asked = new Date().toISOString();
-      // No names in the text (asked 2026-12-01): the buttons carry them.
-      decision = { ...decision, handoff: false, reply: 'Which of our branches is closest to you?' };
-    }
-
     // The booking close is fixed copy (asked 2026-12-01), unless the customer also asked something.
     if (decision.handoff && ['qualified', 'wants_booking'].includes(decision.reason) && q.phone && !said.some(s => s.includes('?'))) {
-      decision = { ...decision, reply: cannedCopy(cfg, 'qualified') || QUALIFIED_COPY };
+      decision = { ...decision, reply: closingCopy(cfg, q) };
     }
 
     if (decision.handoff) {
@@ -3203,10 +3232,8 @@ async function botReply(lead, ev, platform, inboundRow = null) {
     let text = String(decision.reply || '').trim();
     if (firstBotTurn && text) text = withDisclosure(cfg, text);
     if (!text) return { skipped: 'empty_reply' };
-    // S12d: until the chat has a branch, a reply that asks or talks about the branch carries
-    // them as buttons (only then, asked 2026-12-01; never the error line).
-    const asksBranch = !q.branch && !llmError && /branch|ब्रांच|शाखा/i.test(decision.reply || '');
-    await sendByPlatform(platform, ev.senderId, text, asksBranch ? branchQuickReplies(branches) : []);
+    // No branch buttons (asked 2026-12-02): the bot asks for a location, not a branch pick.
+    await sendByPlatform(platform, ev.senderId, text);
     await db.insertMessage({
       lead_id: lead.id, branch_id: lead.branch_id, direction: 'outgoing',
       message: text, is_seen: true, is_bot: true,

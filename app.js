@@ -1300,6 +1300,7 @@ const DEFAULT_CHATBOT_CONFIG = {
     refusal_ok:    'No problem at all, our team will continue here. 🙏',
     owner_no_reply:'Thanks for waiting! Our team will get in touch with you here about this soon. 🙏',
     qualified:     'Our team will get in touch as soon as possible. Is there anything else I can help you with?',
+    out_of_area:   'Thank you for sharing your details, our team will be in touch soon.',   // close for a customer outside Delhi NCR
     // S12b G2 guardrails (GQ3); the server has the same lines as fallbacks.
     redirect:      'Sorry, I can’t help with that. I can help with our treatments, prices and appointments 😊 What would you like to know?',
     abuse:         'Sorry, I can’t help with that. If you’d like help with a treatment or an appointment, our team is happy to help.',

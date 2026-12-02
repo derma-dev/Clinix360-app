@@ -33,7 +33,7 @@ const FAQ_ENTRIES = [
   { id: 'consultation', tags: ['consultation', 'consult', 'fee', 'charges kya', 'appointment fee'],
     a: 'Clinic consultation is free 🙏 You can walk in any day, or share your contact details and our team will book you. (Phone/WhatsApp consult without a visit has a charge.)' },
   { id: 'branches', tags: ['branch', 'location', 'address', 'kahan', 'where', 'clinic'],
-    a: 'We have 3 branches — Janakpuri (A1/291, Pankha Road — main branch), Kirti Nagar and Dwarka Sec 12. Which one is nearest to you?' },
+    a: 'We have 3 branches: Janakpuri (A1/291, Pankha Road, New Delhi 110058, our main branch), Kirti Nagar (D-13, Near Round Circle, Utkarsh Small Finance Bank, Kirti Nagar, New Delhi 110015) and Dwarka (Plot No. 16, 3rd Floor, Near PNB, Sector-12, Dwarka, New Delhi 110078).' },
   { id: 'timings', tags: ['timing', 'open', 'close', 'kbse kb tk', 'sunday', 'weekend'],
     a: 'Clinic is open 11:00 am – 8:30 pm, all days. Doctor is available till about 6 pm.' },
   { id: 'laser_machine', tags: ['machine', 'soprano', 'which laser', 'technology'],

@@ -767,7 +767,14 @@ assert.equal(extractComments({}).length, 0);
       // qualification is written last (alphabetical put it before reply, and it looped there)
       assert.deepEqual(sent[0].generationConfig.responseSchema.propertyOrdering.slice(-2), ['reply', 'qualification']);
       assert.match(sent[0].systemInstruction.parts[0].text,
-        /ask in ONE question, in your own words, for their location and phone number[^\n]*name our three branches[^\n]*Never ask for a day or time\./);
+        /ask in ONE question, in your own words, for their location and phone number[^\n]*Do NOT name our branches in it[^\n]*Never ask for a day or time\./);
+      // Asked 2026-12-01: the consultation invite says "free" (the KB says a clinic consultation is free).
+      assert.match(sent[0].systemInstruction.parts[0].text, /"Would you like to book a free consultation with our specialist\?"/);
+      assert.doesNotMatch(sent[0].systemInstruction.parts[0].text, /We have branches in/);
+      // Item 3: the nearest branch, from the addresses (2026-12-02); outside Delhi NCR = 'outside'.
+      assert.match(sent[0].systemInstruction.parts[0].text, /qualification\.nearest_branch[^\n]*Plot No\. 16[^\n]*Only a place outside Delhi NCR is "outside"/);
+      assert.deepEqual(sent[0].generationConfig.responseSchema.properties.qualification.properties.nearest_branch.enum,
+                       ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside']);
 
       // empty candidates → throws
       global.fetch = async () => ({ ok: true, json: async () => ({ candidates: [] }) });
@@ -1653,38 +1660,87 @@ assert.equal(extractComments({}).length, 0);
       await botReply({ ...LEAD, bot_state: { qualification: { branch: 'Kirti Nagar' } } }, { ...EV, messageText: 'ok' }, 'instagram');
       assert.equal(c.patches[0].body.bot_state.qualification.branch, 'Kirti Nagar');
       assert.equal(c.sends[0].message.quick_replies, undefined, 'a known branch: no buttons');
-      // S12d: no branch yet → the reply carries every branch as a button; a tap sends its name + BRANCH:<id>.
+      // Asked 2026-12-02: no branch buttons, even with no branch yet and a reply about the branch.
       c = botMock({ config: CFG('live'), decision: REPLY_DECISION });
       await botReply(LEAD, EV, 'instagram');
-      assert.deepEqual(c.sends[0].message.quick_replies, [{ content_type: 'text', title: 'Janakpuri', payload: 'BRANCH:JPR' },
-                                                          { content_type: 'text', title: 'Kirti Nagar', payload: 'BRANCH:KN' }]);
+      assert.equal(c.sends[0].message.quick_replies, undefined, 'no branch buttons');
       assert.equal(c.sends[0].message.text, 'Hi, I am Derma Automated Assistance, full body laser is ₹35,000 per session. Which branch is closest to you?');
 
-      // The model closed the booking without a branch: the bot asks it once more instead of handing off…
+      // The model closed the booking without a branch: no re-ask any more (asked 2026-12-02),
+      // the handoff goes ahead and the nearest branch comes from the location (item 3).
       const CLOSE = { ...REPLY_DECISION, handoff: true, reason: 'wants_booking', reply: 'Our team will reach out!',
                       qualification: { service: 'MESOTHERAPY 1s', phone: '9998853310' } };
-      const WA = CFG('live', { branch_whatsapp: { Janakpuri: '91111' } });
-      c = botMock({ config: CFG('live'), history: [LISTED], decision: CLOSE });
-      let r = await botReply(LEAD, { ...EV, messageText: '9998853310' }, 'instagram');
-      assert.equal(r.handoff, 'wants_booking', 'no branch_whatsapp → no lead goes out, so no question');
-      c = botMock({ config: WA, history: [LISTED], decision: CLOSE });
-      r = await botReply(LEAD, { ...EV, messageText: '9998853310' }, 'instagram');
-      assert.deepEqual(r, { sent: true });
-      assert.equal(c.sends[0].message.text, 'Which of our branches is closest to you?');
-      assert.deepEqual(c.sends[0].message.quick_replies.map(b => b.payload), ['BRANCH:JPR', 'BRANCH:KN'], 'the re-ask has buttons');
-      const asked = c.patches[0].body.bot_state;
-      assert.ok(asked.branch_asked);
-      // …the answer closes it with the fixed closing, no model call…
-      c = botMock({ config: WA, history: [LISTED] });
-      r = await botReply({ ...LEAD, bot_state: asked }, { ...EV, messageText: 'kirti nagar' }, 'instagram');
-      assert.equal(r.handoff, 'qualified');
-      assert.equal(c.gemini.length, 0, 'no model call');
-      assert.equal(c.sends[0].message.text, 'Our team will get in touch as soon as possible. Is there anything else I can help you with?');
-      assert.equal(c.patches[0].body.bot_state.qualification.branch, 'Kirti Nagar');
-      // …and only once: skipped again, the handoff goes ahead without one.
-      c = botMock({ config: WA, history: [LISTED], decision: CLOSE });
-      r = await botReply({ ...LEAD, bot_state: asked }, { ...EV, messageText: 'ok' }, 'instagram');
+      c = botMock({ config: CFG('live', { branch_whatsapp: { Janakpuri: '91111' } }), history: [LISTED], decision: CLOSE });
+      const r = await botReply(LEAD, { ...EV, messageText: '9998853310' }, 'instagram');
       assert.equal(r.handoff, 'wants_booking');
+      assert.ok(!c.sends.some(m => /Which of our branches/.test(m.message?.text || '')), 'no branch re-ask');
+    }
+
+    // 8b2) Asked 2026-12-01 (item 3, option B): the nearest branch to the customer's location.
+    {
+      const AREA = (near, extra = {}) => ({ ...REPLY_DECISION, reply: 'Thanks! What is your phone number?',
+        qualification: { service: 'LHR FULL BODY P/S', location: 'Moti Nagar', nearest_branch: near, ...extra } });
+      const qOf = (c) => c.patches[0].body.bot_state.qualification;
+      // A location + a real branch → that branch, marked as worked out from the location.
+      let c = botMock({ config: CFG('live'), decision: AREA('Kirti Nagar') });
+      await botReply(LEAD, { ...EV, messageText: 'moti nagar' }, 'instagram');
+      assert.equal(qOf(c).branch, 'Kirti Nagar');
+      assert.equal(qOf(c).branch_source, 'location');
+      assert.equal(qOf(c).nearest_branch, undefined, 'not stored');
+      // Not a branch of ours (here Dwarka isn't in the DB), or no location → nothing routes.
+      c = botMock({ config: CFG('live'), decision: AREA('Dwarka Sec 12') });
+      await botReply(LEAD, { ...EV, messageText: 'moti nagar' }, 'instagram');
+      assert.equal(qOf(c).branch, undefined, 'unknown branch');
+      c = botMock({ config: CFG('live'), decision: { ...AREA('Kirti Nagar'), qualification: { nearest_branch: 'Kirti Nagar' } } });
+      await botReply(LEAD, { ...EV, messageText: 'hello' }, 'instagram');
+      assert.equal(qOf(c).branch, undefined, 'no location, no branch');
+      // A branch the customer then names wins over the worked-out one.
+      const inferred = { qualification: { service: 'LHR FULL BODY P/S', location: 'Moti Nagar', branch: 'Kirti Nagar', branch_source: 'location' } };
+      c = botMock({ config: CFG('live'), decision: AREA('Kirti Nagar') });
+      await botReply({ ...LEAD, bot_state: inferred }, { ...EV, messageText: 'actually janakpuri is better' }, 'instagram');
+      assert.equal(qOf(c).branch, 'Janakpuri');
+      assert.equal(qOf(c).branch_source, undefined);
+      // Outside Delhi NCR → a random branch (one with a WhatsApp number), kept on later turns.
+      const WA = CFG('live', { branch_whatsapp: { 'Kirti Nagar': '91222' } });
+      c = botMock({ config: WA, decision: { ...AREA('outside'), qualification: { location: 'Jaipur', nearest_branch: 'outside' } } });
+      await botReply(LEAD, { ...EV, messageText: 'jaipur' }, 'instagram');
+      assert.deepEqual([qOf(c).branch, qOf(c).branch_source], ['Kirti Nagar', 'outside'], 'only Kirti Nagar has a number');
+      const outside = { qualification: { service: 'LHR FULL BODY P/S', location: 'Jaipur', branch: 'Janakpuri', branch_source: 'outside' } };
+      c = botMock({ config: WA, decision: { ...AREA('outside'), qualification: { location: 'Jaipur', nearest_branch: 'outside' } } });
+      await botReply({ ...LEAD, bot_state: outside }, { ...EV, messageText: 'ok' }, 'instagram');
+      assert.equal(qOf(c).branch, 'Janakpuri', 'the random pick never changes');
+      // …and their close is the out_of_area line, with the area in the summary.
+      c = botMock({ config: WA, history: [{ id: 'b1', direction: 'outgoing', is_bot: true, message: 'Your phone number?' }], decision: { ...REPLY_DECISION, handoff: true, reason: 'qualified', reply: 'Thanks!',
+                                            qualification: { phone: '9998853310' } } });
+      let r = await botReply({ ...LEAD, bot_state: outside }, { ...EV, messageText: '9998853310' }, 'instagram');
+      assert.equal(c.sends[0].message.text, 'Thank you for sharing your details, our team will be in touch soon.');
+      assert.match(r.summary, /branch Janakpuri \(Outside service area: Jaipur\)/);
+      // A location-inferred branch: the usual close, "nearest to" in the summary.
+      c = botMock({ config: WA, history: [{ id: 'b1', direction: 'outgoing', is_bot: true, message: 'Your phone number?' }], decision: { ...REPLY_DECISION, handoff: true, reason: 'qualified', reply: 'Thanks!',
+                                            qualification: { phone: '9998853310' } } });
+      r = await botReply({ ...LEAD, bot_state: inferred }, { ...EV, messageText: '9998853310' }, 'instagram');
+      assert.equal(c.sends[0].message.text, 'Our team will get in touch as soon as possible. Is there anything else I can help you with?');
+      assert.match(r.summary, /branch Kirti Nagar \(nearest to Moti Nagar\)/);
+
+      // The dashboard files the lead under the worked-out branch: only a lead on the fallback…
+      process.env.META_BRANCH_ID = 'FALLBACK';
+      const moved = (c) => c.patches.filter(p => p.body.branch_id).map(p => p.body.branch_id);
+      c = botMock({ config: CFG('live'), decision: AREA('Kirti Nagar') });
+      await botReply({ ...LEAD, branch_id: 'FALLBACK' }, { ...EV, messageText: 'moti nagar' }, 'instagram');
+      assert.deepEqual(moved(c), ['KN']);
+      assert.equal(c.msgInserts.at(-1).branch_id, 'KN', 'the reply row is filed there too');
+      c = botMock({ config: WA, decision: { ...AREA('outside'), qualification: { location: 'Jaipur', nearest_branch: 'outside' } } });
+      await botReply({ ...LEAD, branch_id: 'FALLBACK' }, { ...EV, messageText: 'jaipur' }, 'instagram');
+      assert.deepEqual(moved(c), ['KN'], 'outside: the random pick, same as the alert');
+      // …never one staff assigned (LEAD sits on B1)…
+      c = botMock({ config: CFG('live'), decision: AREA('Kirti Nagar') });
+      await botReply(LEAD, { ...EV, messageText: 'moti nagar' }, 'instagram');
+      assert.deepEqual(moved(c), []);
+      // …but a branch the customer names moves it off the one the bot worked out.
+      c = botMock({ config: CFG('live'), decision: AREA('Kirti Nagar') });
+      await botReply({ ...LEAD, branch_id: 'KN', bot_state: inferred }, { ...EV, messageText: 'actually janakpuri is better' }, 'instagram');
+      assert.deepEqual(moved(c), ['JPR']);
+      delete process.env.META_BRANCH_ID;
     }
 
     // 8c) The number for a known service + branch → the fixed closing goes out at once,
@@ -1726,7 +1782,7 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(c.sends[0].message.quick_replies, undefined, 'no branch question → no buttons');
       c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, reply: 'Laser is ₹35,000 — kaunsi branch aapke paas hai?' } });
       await botReply(LEAD, EV, 'instagram');
-      assert.equal(c.sends[0].message.quick_replies.length, 2, 'Hinglish branch question → buttons');
+      assert.equal(c.sends[0].message.quick_replies, undefined, 'a branch question no longer brings buttons');
       assert.equal(c.sends[0].message.text, 'Hi, I am Derma Automated Assistance, laser is ₹35,000, kaunsi branch aapke paas hai?', 'em dash → comma; one sentence with the greeting');
       for (const [reply, sent] of [['I can help with that.', 'I can help'], ['LHR works on all skin types.', 'LHR works'], ['Is it for face?', 'is it']]) {
         c = botMock({ config: CFG('live'), decision: { ...REPLY_DECISION, reply } });
