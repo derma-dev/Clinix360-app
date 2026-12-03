@@ -183,7 +183,7 @@ function switchAdminTab(tab) {
   if (tab === 'notifications') loadAdminAlerts();
   if (tab === 'activity') loadActivity();
   if (tab === 'review') loadReview();
-  if (tab === 'settings') { loadAutomations(); renderPaymentModesList(); loadIntegrations(); loadCommentRules(); loadChatbotConfig(); loadKbCandidates(); }
+  if (tab === 'settings') { loadIntegrations(); loadCommentRules(); loadChatbotConfig(); loadKbCandidates(); }
   setRoute('#/admin/' + tab);
 }
 
@@ -1151,14 +1151,6 @@ async function loadPaymentModes() {
   rebuildPaymentLabels();
 }
 
-async function savePaymentModesToDB() {
-  await db.from('settings').upsert(
-    { key: 'payment_modes', value: JSON.stringify(state.paymentModes) },
-    { onConflict: 'key' }
-  );
-  rebuildPaymentLabels();
-}
-
 function rebuildPaymentLabels() {
   // Merge, don't reset: PT_LABEL keeps labels for every mode ever known (incl. the
   // built-in defaults), so historical entries that used a since-removed mode still
@@ -1177,41 +1169,6 @@ function paymentModeOptions(selected) {
   return modes.map(m =>
     `<option value="${esc(m.code)}" ${m.code === sel ? 'selected' : ''}>${esc(m.label)}</option>`
   ).join('');
-}
-
-// Admin Settings — Payment Modes management
-function renderPaymentModesList() {
-  const el = document.getElementById('payment-modes-list');
-  if (!el) return;
-  el.innerHTML = state.paymentModes.map(m => `
-    <div class="item-row">
-      <div class="item-main"><div class="item-name">${esc(m.label)}</div></div>
-      ${m.code === 'cash'
-        ? '<span class="item-note">Required</span>'
-        : `<button type="button" class="icon-btn is-danger" onclick="removePaymentMode('${esc(m.code)}')" title="Remove" aria-label="Remove ${esc(m.label)}"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>`}
-    </div>`).join('');
-}
-
-async function addPaymentMode() {
-  const input = document.getElementById('new-payment-mode-input');
-  const label = (input?.value || '').trim();
-  if (!label) { showToast('Enter a mode name', 'error'); return; }
-  const code = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  if (!code) { showToast('Invalid mode name', 'error'); return; }
-  if (state.paymentModes.some(m => m.code === code)) { showToast('That mode already exists', 'error'); return; }
-  state.paymentModes.push({ code, label });
-  await savePaymentModesToDB();
-  if (input) input.value = '';
-  renderPaymentModesList();
-  showToast('Payment mode added ✓', 'success');
-}
-
-async function removePaymentMode(code) {
-  if (code === 'cash') return; // required
-  state.paymentModes = state.paymentModes.filter(m => m.code !== code);
-  await savePaymentModesToDB();
-  renderPaymentModesList();
-  showToast('Payment mode removed ✓', 'success');
 }
 
 // ============================================================
@@ -2319,288 +2276,6 @@ async function refreshAdminKPIs() {
   `;
 }
 
-// ============================================================
-// AUTOMATIONS
-// ============================================================
-
-async function loadAutomations() {
-  const list = document.getElementById('automations-list');
-  if (!list) return;
-  const { data, error } = await db.from('cashup_automations').select('*').order('created_at');
-  if (error) { list.innerHTML = '<div class="automations-empty">Error loading automations</div>'; return; }
-  if (!data || !data.length) {
-    list.innerHTML = '<div class="automations-empty">No automations yet. Click Add to create one.</div>';
-    return;
-  }
-  list.innerHTML = data.map(a => {
-    const triggerLabel = a.trigger_type === 'weekly' ? `Every Sunday, ${a.trigger_mode === 'on_submit' ? 'on submit' : 'scheduled 11 pm'}`
-      : a.trigger_type === 'monthly' ? `Every last day, ${a.trigger_mode === 'on_submit' ? 'on submit' : 'scheduled 11 pm'}`
-      : `One-time: ${a.trigger_date || ''}`;
-    const sections = (a.report_sections || []).map(s => ({
-      daily_summary: 'Daily Summary', total_sale: 'Total Sales', all_transactions: 'All Transactions',
-      staff_breakdown: 'By Staff', payment_breakdown: 'Payment Split', expenses: 'Expenses',
-    }[s] || s)).join(', ') || 'No sections selected';
-    const branchesLabel = (!a.branches || a.branches.includes('all')) ? 'All Branches'
-      : a.branches.map(id => { const b = state.branches.find(x => x.id === id); return b ? b.name : id; }).join(', ');
-    const lastSent = a.last_sent_at
-      ? `Last sent ${new Date(a.last_sent_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`
-      : 'Never sent';
-    const actionBadge = a.action_type === 'webhook'
-      ? ' <span class="tag is-violet">Webhook</span>'
-      : ' <span class="tag is-info">Email</span>';
-    return `<div class="item-row automation-row">
-      <button type="button" class="auto-toggle ${a.is_active ? 'on' : ''}" role="switch" aria-checked="${!!a.is_active}" aria-label="${esc(a.name)}: ${a.is_active ? 'Active' : 'Paused'}" title="${a.is_active ? 'Active' : 'Paused'}" onclick="toggleAutomation('${a.id}', ${!a.is_active})"></button>
-      <div class="item-main">
-        <div class="item-name">${esc(a.name)}${actionBadge}</div>
-        <div class="item-meta">${triggerLabel}<br>${esc(branchesLabel)}</div>
-        <div class="item-meta">${esc(sections)}<br>${lastSent}</div>
-      </div>
-      <div class="automation-actions">
-        <button type="button" class="icon-btn" title="Edit" aria-label="Edit ${esc(a.name)}" onclick="showAutomationModal('${a.id}')"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
-        <button type="button" class="icon-btn is-danger" title="Delete" aria-label="Delete ${esc(a.name)}" onclick="deleteAutomation('${a.id}', '${a.name.replace(/'/g, "\\'")}')"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
-      </div>
-    </div>`;
-  }).join('');
-}
-
-function _populateAutoBranchList(selectedBranches) {
-  // selectedBranches: ['all'] or array of IDs
-  const container = document.getElementById('auto-branch-list');
-  // Remove individual branch rows (keep the "All" checkbox row)
-  container.querySelectorAll('.auto-branch-item').forEach(el => el.remove());
-  const isAll = !selectedBranches || selectedBranches.includes('all');
-  container.querySelector('input[value="all"]').checked = isAll;
-  state.branches.filter(b => b.active !== false).forEach(b => {
-    const lbl = document.createElement('label');
-    lbl.className = 'auto-check-label auto-branch-item';
-    lbl.style.paddingLeft = '18px';
-    const chk = document.createElement('input');
-    chk.type = 'checkbox';
-    chk.value = b.id;
-    chk.dataset.branchChk = '1';
-    chk.checked = isAll || selectedBranches.includes(b.id);
-    chk.addEventListener('change', () => {
-      // If any individual branch is unchecked, uncheck "All"
-      const allChk = container.querySelector('input[value="all"]');
-      const indiv = container.querySelectorAll('[data-branch-chk]');
-      allChk.checked = Array.from(indiv).every(c => c.checked);
-    });
-    lbl.appendChild(chk);
-    lbl.appendChild(document.createTextNode(' ' + b.name));
-    container.appendChild(lbl);
-  });
-}
-
-function handleAutoBranchAll(allChk) {
-  const container = document.getElementById('auto-branch-list');
-  container.querySelectorAll('[data-branch-chk]').forEach(c => { c.checked = allChk.checked; });
-}
-
-function showAutomationModal(id = null) {
-  const modal = document.getElementById('modal-automation');
-  document.getElementById('modal-automation-title').textContent = id ? 'Edit Automation' : 'Add Automation';
-  document.getElementById('auto-edit-id').value = id || '';
-
-  if (!id) {
-    document.getElementById('auto-name').value = '';
-    document.getElementById('auto-trigger-type').value = 'weekly';
-    document.querySelectorAll('[name="auto-trigger-mode"]')[0].checked = true;
-    document.getElementById('auto-trigger-date').value = '';
-    document.getElementById('auto-email-to').value = 'hospitalitybee@gmail.com';
-    document.querySelectorAll('.auto-section-chk').forEach(c => {
-      c.checked = ['daily_summary', 'total_sale'].includes(c.value);
-    });
-    _populateAutoBranchList(['all']);
-    updateAutoTriggerUI('weekly');
-    const actionDisplay = document.getElementById('auto-action-display');
-    if (actionDisplay) actionDisplay.textContent = 'Send Email Report';
-    modal.style.display = 'flex';
-    return;
-  }
-
-  db.from('cashup_automations').select('*').eq('id', id).single().then(({ data }) => {
-    if (!data) return;
-    document.getElementById('auto-name').value = data.name;
-    document.getElementById('auto-trigger-type').value = data.trigger_type;
-    document.getElementById('auto-trigger-date').value = data.trigger_date || '';
-    document.getElementById('auto-email-to').value = data.email_to;
-    // Show/hide trigger panels first, then set the correct radio in the VISIBLE section only.
-    // Both weekly and monthly sections share name="auto-trigger-mode", so setting a hidden
-    // radio to checked would deselect the visible one via browser radio-group behaviour.
-    updateAutoTriggerUI(data.trigger_type);
-    const sectionKey = data.trigger_type === 'weekly' ? 'weekly' : data.trigger_type === 'monthly' ? 'monthly' : null;
-    if (sectionKey) {
-      document.querySelectorAll(`#auto-${sectionKey}-opts [name="auto-trigger-mode"]`).forEach(r => {
-        r.checked = r.value === data.trigger_mode;
-      });
-    }
-    document.querySelectorAll('.auto-section-chk').forEach(c => {
-      c.checked = (data.report_sections || []).includes(c.value);
-    });
-    _populateAutoBranchList(data.branches || ['all']);
-    // Update action type display badge
-    const actionDisplay = document.getElementById('auto-action-display');
-    if (actionDisplay) {
-      actionDisplay.textContent = data.action_type === 'webhook' ? 'Send Webhook' : 'Send Email Report';
-    }
-    modal.style.display = 'flex';
-  });
-}
-
-function updateAutoTriggerUI(type) {
-  document.getElementById('auto-weekly-opts').style.display = type === 'weekly' ? 'flex' : 'none';
-  document.getElementById('auto-monthly-opts').style.display = type === 'monthly' ? 'flex' : 'none';
-  document.getElementById('auto-single-opts').style.display = type === 'single_date' ? 'block' : 'none';
-  // Reset radio selection for the newly shown set
-  const visibleRadio = document.querySelector(
-    `#auto-${type === 'weekly' ? 'weekly' : type === 'monthly' ? 'monthly' : 'single'}-opts input[type="radio"]`
-  );
-  if (visibleRadio) visibleRadio.checked = true;
-}
-
-async function saveAutomation() {
-  const id = document.getElementById('auto-edit-id').value;
-  const name = document.getElementById('auto-name').value.trim();
-  if (!name) { showToast('Enter a name for this automation', 'error'); return; }
-
-  const trigger_type = document.getElementById('auto-trigger-type').value;
-  const trigger_date = trigger_type === 'single_date' ? document.getElementById('auto-trigger-date').value : null;
-  if (trigger_type === 'single_date' && !trigger_date) { showToast('Select a date', 'error'); return; }
-
-  const selectedRadio = document.querySelector('[name="auto-trigger-mode"]:checked');
-  const trigger_mode = selectedRadio ? selectedRadio.value : 'scheduled';
-
-  const report_sections = Array.from(
-    document.querySelectorAll('.auto-section-chk:checked')
-  ).map(c => c.value);
-
-  if (!report_sections.length) { showToast('Select at least one report section', 'error'); return; }
-
-  // Collect branch selection
-  const allChk = document.querySelector('#auto-branch-list input[value="all"]');
-  let branches;
-  if (allChk && allChk.checked) {
-    branches = ['all'];
-  } else {
-    branches = Array.from(document.querySelectorAll('[data-branch-chk]:checked')).map(c => c.value);
-    if (!branches.length) { showToast('Select at least one branch', 'error'); return; }
-  }
-
-  const email_to = document.getElementById('auto-email-to').value.trim();
-  if (!email_to) { showToast('Enter a destination email', 'error'); return; }
-
-  const record = { name, trigger_type, trigger_mode, trigger_date, report_sections, branches, email_to };
-  let error;
-  if (id) {
-    ({ error } = await db.from('cashup_automations').update(record).eq('id', id));
-  } else {
-    ({ error } = await db.from('cashup_automations').insert({ ...record, action_type: 'email' }));
-  }
-
-  if (error) { showToast('Error saving automation', 'error'); return; }
-  document.getElementById('modal-automation').style.display = 'none';
-  showToast(id ? 'Automation updated ✓' : 'Automation created ✓', 'success');
-  loadAutomations();
-}
-
-async function toggleAutomation(id, newState) {
-  const { error } = await db.from('cashup_automations').update({ is_active: newState }).eq('id', id);
-  if (error) { showToast('Error updating automation', 'error'); return; }
-  loadAutomations();
-}
-
-async function deleteAutomation(id, name) {
-  if (!confirm(`Delete automation "${name}"?`)) return;
-  const { error } = await db.from('cashup_automations').delete().eq('id', id);
-  if (error) { showToast('Error deleting automation', 'error'); return; }
-  showToast('Automation deleted', 'success');
-  loadAutomations();
-}
-
-async function checkOnSubmitAutomations(date) {
-  try {
-    const [y, m, d] = date.split('-').map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    const dow = dt.getUTCDay(); // 0=Sun
-    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const isSunday = dow === 0;
-    const isLastDay = d === lastDay;
-    if (!isSunday && !isLastDay) return;
-
-    const { data: automations } = await db.from('cashup_automations')
-      .select('*')
-      .eq('is_active', true)
-      .eq('trigger_mode', 'on_submit');
-
-    if (!automations || !automations.length) return;
-
-    for (const auto of automations) {
-      if (auto.trigger_type === 'weekly' && !isSunday) continue;
-      if (auto.trigger_type === 'monthly' && !isLastDay) continue;
-
-      // Skip if already sent today (prevents double-fire on same day)
-      if (auto.last_sent_at && auto.last_sent_at.startsWith(date)) continue;
-
-      // Determine which branches this automation covers
-      const targetBranches = (!auto.branches || auto.branches.includes('all'))
-        ? state.branches.filter(b => b.active !== false).map(b => b.id)
-        : auto.branches;
-
-      // Check if ALL target branches have submitted for this date
-      const { data: submitted } = await db.from('cashup_summaries')
-        .select('branch_id')
-        .in('branch_id', targetBranches)
-        .eq('entry_date', date)
-        .eq('is_submitted', true);
-
-      const submittedIds = (submitted || []).map(s => s.branch_id);
-      const allSubmitted = targetBranches.every(id => submittedIds.includes(id));
-      if (!allSubmitted) continue; // still waiting for other branches
-
-      // All branches have submitted — fire the report
-      const dateRange = getAutomationDateRange(auto.trigger_type, date);
-      fireAutomationEmail(auto, dateRange.from, dateRange.to);
-    }
-  } catch (e) { console.error('checkOnSubmitAutomations error:', e); }
-}
-
-function getAutomationDateRange(trigger_type, anchorDate) {
-  const [y, m, d] = anchorDate.split('-').map(Number);
-  if (trigger_type === 'weekly') {
-    // Mon–Sun of current week
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    const dow = dt.getUTCDay();
-    const mon = new Date(dt); mon.setUTCDate(dt.getUTCDate() - ((dow + 6) % 7));
-    return { from: mon.toISOString().split('T')[0], to: anchorDate };
-  } else if (trigger_type === 'monthly') {
-    const first = new Date(Date.UTC(y, m - 1, 1)).toISOString().split('T')[0];
-    return { from: first, to: anchorDate };
-  }
-  return { from: anchorDate, to: anchorDate };
-}
-
-async function fireAutomationEmail(automation, from, to) {
-  const endpoint = automation.action_type === 'webhook'
-    ? '/.netlify/functions/send-automation-webhook'
-    : '/.netlify/functions/send-automation-report';
-  const payload = JSON.stringify({ automation_id: automation.id, date_from: from, date_to: to });
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(await _authHeader()) },
-        body: payload,
-      });
-      if (res.ok) return;
-      console.warn(`Automation attempt ${attempt} failed: HTTP ${res.status}`);
-    } catch (e) {
-      console.warn(`Automation attempt ${attempt} error:`, e.message);
-    }
-    if (attempt < 3) await new Promise(r => setTimeout(r, 2000 * attempt));
-  }
-  console.error('Automation failed after 3 attempts');
-}
-
 // Branch CRUD
 function showAddBranchModal() {
   document.getElementById('modal-branch-title').textContent = 'Add Branch';
@@ -3417,7 +3092,6 @@ async function saveCashup(isFinal = false) {
       variance: variance,
       notes: document.getElementById('s-notes').value?.trim() || '',
       // is_submitted mirrors the app's "final" definition (actual closing entered).
-      // The on-submit automation gate queries is_submitted=true, so this must be set.
       is_submitted: actualClosing !== null,
       submitted_at: actualClosing !== null ? new Date().toISOString() : null,
       updated_at: new Date().toISOString(),
@@ -3455,8 +3129,6 @@ async function saveCashup(isFinal = false) {
       }).catch(() => {});
     }
 
-    // Fire on_submit automations if this is a final submission
-    if (isFinal) checkOnSubmitAutomations(date);
 
     showToast(isFinal ? 'Cashup submitted ✓' : 'Draft saved ✓', 'success');
     setTimeout(async () => {
@@ -4316,30 +3988,9 @@ function bindGlobalEvents() {
 
   document.getElementById('btn-add-branch-admin').addEventListener('click', showAddBranchModal);
 
-  // Automations
-  loadAutomations();
-  document.getElementById('btn-add-automation').addEventListener('click', () => showAutomationModal());
-  document.getElementById('btn-automation-cancel').addEventListener('click', () => {
-    document.getElementById('modal-automation').style.display = 'none';
-  });
-  document.getElementById('modal-automation').addEventListener('click', (e) => {
-    if (e.target === document.getElementById('modal-automation'))
-      document.getElementById('modal-automation').style.display = 'none';
-  });
-  document.getElementById('btn-automation-save').addEventListener('click', saveAutomation);
-  document.getElementById('auto-trigger-type').addEventListener('change', (e) => {
-    updateAutoTriggerUI(e.target.value);
-  });
-
   // Clear the "Product/Service required" highlight as soon as staff start typing
   document.addEventListener('input', (e) => {
     if (e.target?.classList?.contains('e-product')) e.target.classList.remove('field-error');
-  });
-
-  // Payment Modes (admin settings)
-  document.getElementById('btn-add-payment-mode')?.addEventListener('click', addPaymentMode);
-  document.getElementById('new-payment-mode-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); addPaymentMode(); }
   });
 
   // Instagram comment automation (admin settings)

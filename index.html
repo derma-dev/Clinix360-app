@@ -744,22 +744,6 @@
             </div>
           </details>
 
-          <!-- Automations -->
-          <details class="settings-card">
-            <summary class="settings-head">
-              <h2 class="settings-title">Automations</h2>
-              <span class="settings-chevron"><svg class="icon" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
-            </summary>
-            <div class="settings-body">
-              <div class="settings-actions">
-                <button type="button" class="secondary-btn" id="btn-add-automation"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add</button>
-              </div>
-              <div id="automations-list" class="item-list">
-                <div class="loading-wrap"><div class="spinner"></div></div>
-              </div>
-            </div>
-          </details>
-
           <!-- Comment Automation (Instagram + Facebook) -->
           <details class="settings-card">
             <summary class="settings-head">
@@ -864,22 +848,6 @@
             <div class="settings-body">
               <p class="settings-intro">Questions the bot couldn’t answer (not prices). Write the answer and approve: it joins the knowledge base as an FAQ.</p>
               <div id="kb-candidates-list"></div>
-            </div>
-          </details>
-
-          <!-- Payment Modes -->
-          <details class="settings-card">
-            <summary class="settings-head">
-              <h2 class="settings-title">Payment Modes</h2>
-              <span class="settings-chevron"><svg class="icon" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
-            </summary>
-            <div class="settings-body">
-              <p class="settings-intro">Payment modes staff can choose for each sales entry. Add or remove modes: changes apply to all future entries across every branch.</p>
-              <div id="payment-modes-list" class="item-list"></div>
-              <div class="field-row">
-                <label class="field"><span>New mode</span><input type="text" id="new-payment-mode-input" class="text-input" placeholder="Razorpay"></label>
-                <button type="button" class="secondary-btn" id="btn-add-payment-mode"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add</button>
-              </div>
             </div>
           </details>
 
@@ -1040,108 +1008,6 @@
       <button type="button" class="secondary-btn" id="btn-feedback-cancel">Cancel</button>
       <button type="button" class="primary-btn" id="btn-feedback-submit">Submit</button>
     </div>
-  </div>
-</div>
-
-<!-- Automation Modal -->
-<div id="modal-automation" class="modal-overlay" style="display:none">
-  <div class="modal-box" role="dialog" aria-labelledby="modal-automation-title">
-    <h3 id="modal-automation-title">Add Automation</h3>
-
-    <div class="modal-field">
-      <label class="field-label" for="auto-name">Name</label>
-      <input type="text" id="auto-name" class="text-input" placeholder="Weekly Sunday Report">
-    </div>
-
-    <div class="modal-field">
-      <span class="field-label">Action</span>
-      <div id="auto-action-display" class="modal-static">
-        Send Email Report
-      </div>
-    </div>
-
-    <div class="modal-field">
-      <label class="field-label" for="auto-trigger-type">Trigger</label>
-      <select id="auto-trigger-type" class="text-input">
-        <option value="weekly">Every Week (Sunday)</option>
-        <option value="monthly">Every Month (Last Day)</option>
-        <option value="single_date">Single Date (One-time)</option>
-      </select>
-
-      <!-- Weekly options -->
-      <div id="auto-weekly-opts" class="check-stack" style="display:flex">
-        <label class="auto-radio-label">
-          <input type="radio" name="auto-trigger-mode" value="scheduled" checked>
-          <div>
-            <div class="radio-title">Sunday night</div>
-            <div class="radio-sub">Auto-sends every Sunday at 11 pm</div>
-          </div>
-        </label>
-        <label class="auto-radio-label">
-          <input type="radio" name="auto-trigger-mode" value="on_submit">
-          <div>
-            <div class="radio-title">When Sunday cashup is submitted</div>
-            <div class="radio-sub">Fires as soon as any branch submits Sunday’s cashup</div>
-          </div>
-        </label>
-      </div>
-
-      <!-- Monthly options -->
-      <div id="auto-monthly-opts" class="check-stack" style="display:none">
-        <label class="auto-radio-label">
-          <input type="radio" name="auto-trigger-mode" value="scheduled">
-          <div>
-            <div class="radio-title">Last day of month, night</div>
-            <div class="radio-sub">Auto-sends on the last day of every month at 11 pm</div>
-          </div>
-        </label>
-        <label class="auto-radio-label">
-          <input type="radio" name="auto-trigger-mode" value="on_submit">
-          <div>
-            <div class="radio-title">When last day’s cashup is submitted</div>
-            <div class="radio-sub">Fires as soon as any branch submits the last day of the month</div>
-          </div>
-        </label>
-      </div>
-
-      <!-- Single date -->
-      <div id="auto-single-opts" style="display:none">
-        <input type="date" id="auto-trigger-date" class="text-input" aria-label="Date">
-      </div>
-    </div>
-
-    <div class="modal-field" role="group" aria-labelledby="lbl-auto-branches">
-      <span class="field-label" id="lbl-auto-branches">Branches</span>
-      <div id="auto-branch-list" class="check-stack">
-        <label class="auto-check-label auto-branch-all">
-          <input type="checkbox" value="all" checked onchange="handleAutoBranchAll(this)"> <strong>All Branches</strong>
-        </label>
-        <!-- populated by JS -->
-      </div>
-    </div>
-
-    <div class="modal-field" role="group" aria-labelledby="lbl-auto-sections">
-      <span class="field-label" id="lbl-auto-sections">Report includes</span>
-      <div class="check-stack">
-        <label class="auto-check-label"><input type="checkbox" class="auto-section-chk" value="daily_summary" checked> Daily Summary (opening / closing per branch)</label>
-        <label class="auto-check-label"><input type="checkbox" class="auto-section-chk" value="total_sale" checked> Total Sales</label>
-        <label class="auto-check-label"><input type="checkbox" class="auto-section-chk" value="all_transactions"> All Transactions (full entry list)</label>
-        <label class="auto-check-label"><input type="checkbox" class="auto-section-chk" value="staff_breakdown"> Sales by Staff</label>
-        <label class="auto-check-label"><input type="checkbox" class="auto-section-chk" value="payment_breakdown"> Payment Breakdown (Cash vs Scan)</label>
-        <label class="auto-check-label"><input type="checkbox" class="auto-section-chk" value="expenses"> Expenses</label>
-      </div>
-    </div>
-
-    <div class="modal-field">
-      <label class="field-label" for="auto-email-to">Send to</label>
-      <input type="email" id="auto-email-to" class="text-input" value="hospitalitybee@gmail.com">
-    </div>
-
-    <div class="modal-btns">
-      <button type="button" class="secondary-btn" id="btn-automation-cancel">Cancel</button>
-      <button type="button" class="primary-btn" id="btn-automation-save">Save Automation</button>
-    </div>
-    <input type="hidden" id="auto-edit-id">
   </div>
 </div>
 
