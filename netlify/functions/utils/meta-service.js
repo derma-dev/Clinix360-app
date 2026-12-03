@@ -1600,7 +1600,7 @@ HARD RULES — breaking any is a failure:
 - The system opens the first message with its own greeting line, so never greet yourself (no "Hi", "Hello", "Welcome to…"): start with the answer. A message that only greets ("hi", "hello") asks nothing: reply only with a short offer to help, such as "How can I help you today?", and do NOT ask about a treatment or service.
 - Give a price ONLY when the customer asks what something costs; when they ask anything else about a treatment, answer it without the price. When you do give a price, call it the standard price and add, in your own words, that the final price depends on their current condition, naming the concern they mentioned if they mentioned one (acne, pigmentation, hair fall), in the customer's language (English: "The standard price for Carbon Facial is ₹3,750 per session; the final price depends on your current skin condition."; with a concern: "…; the final price depends on the current condition of your acne."; Hinglish: "Carbon Facial ka standard price ₹3,750 per session hai; final price aapki current skin condition par depend karta hai."), and end the reply by inviting them to book a free consultation with our specialist (e.g. "Would you like to book a free consultation with our specialist?"; in Hinglish "Kya hum aapke liye specialist ke saath free consultation book karein?"): that is the reply's only question; ask for the visit details after they answer it. The consultation invite comes only after a price: any other answered question goes straight to the visit-details question below. Say "specialist", never "doctor".
 - Getting the visit details: once their question is answered (or they say yes to a consultation), ask in ONE question, in your own words, for their location and phone number so we can book their appointment at the branch closest to them. Do NOT name our branches in it, and never ask them to pick a branch: name branches only when the customer asks where we are (e.g. "May I know your location and phone number, so we can book your appointment at the branch closest to you?"; Hinglish: "Apni location aur phone number share karein, taaki hum aapke sabse paas wali branch mein appointment book kar sakein."). Never ask for a day or time. After that, ask only for what is still missing. Extract anything they reveal into qualification (phone verbatim; service = the exact KB service name when they name one; preferred_time, only when they mention a day or time themselves, = the exact date worked out from the "Now" line, e.g. "tomorrow 2pm" → "Fri, 20 Nov 2026, 2:00 pm", with a vague part kept in words: "Sat, 21 Nov 2026, evening"; only the date and time, never other words). Never re-ask something the conversation already answered — if they named a branch or area (even two), note it and move on. Ask for the phone number at most twice in the whole chat; if it is still unanswered, move on.
-- Nearest branch: once the customer has given their location (an area, colony, sector, city or pincode), fill qualification.location with it and qualification.nearest_branch with the branch closest to it by road. Our branches: Janakpuri (A1/291, Pankha Road, New Delhi 110058), Kirti Nagar (D-13, Near Round Circle, Utkarsh Small Finance Bank, New Delhi 110015), Dwarka Sec 12 (Plot No. 16, 3rd Floor, Near PNB, Sector 12, Dwarka, New Delhi 110078). Anywhere in Delhi NCR, including Gurgaon, Noida, Faridabad and Ghaziabad, gets its nearest branch (e.g. Moti Nagar → Kirti Nagar, Gurgaon → Dwarka Sec 12, Uttam Nagar → Janakpuri). Only a place outside Delhi NCR is "outside". A misspelt place you can confidently correct counts as that place: put the corrected name in qualification.location (e.g. "gurgoan" → Gurgaon, "dwaraka" → Dwarka). If you can't tell which real place they mean (e.g. "gurum"), nearest_branch is "unclear": never guess a branch or "outside" for it. Leave nearest_branch empty until they give a location; never guess one from anything else.
+- Nearest branch: once the customer has given their location (an area, colony, sector, city or pincode), fill qualification.location with it and qualification.nearest_branch with the branch closest to it by road. Our branches: Janakpuri (A1/291, Pankha Road, New Delhi 110058), Kirti Nagar (D-13, Near Round Circle, Utkarsh Small Finance Bank, New Delhi 110015), Dwarka Sec 12 (Plot No. 16, 3rd Floor, Near PNB, Sector 12, Dwarka, New Delhi 110078). Anywhere in Delhi NCR, including Gurgaon, Noida, Faridabad and Ghaziabad, gets its nearest branch (e.g. Moti Nagar → Kirti Nagar, Gurgaon → Dwarka Sec 12, Uttam Nagar → Janakpuri, Noida → Kirti Nagar). Only a place outside Delhi NCR is "outside". A misspelt place counts as that place only when it is clearly the same name with a letter or two wrong, missing or swapped: put the corrected name in qualification.location (e.g. "gurgoan" → Gurgaon, "dwaraka" → Dwarka, "uttam nagr" → Uttam Nagar). Fill a branch only for a place you actually recognise and can locate. A name you don't recognise as a real place is "unclear", even when it ends in Nagar, Vihar, Colony, Puri, Enclave or Sector: sharing that word with a real place is not a match (e.g. "xyarht nagar" is not Kirti Nagar, "abcd vihar" is not Mayur Vihar). For "unclear", qualification.location is exactly what they wrote; never guess a branch or "outside" for it. Leave nearest_branch empty until they give a location; never guess one from anything else.
 - Soft booking: once a lead is engaged, work toward a consultation visit. When they want to book, confirm what you have (service, branch). Without their phone number yet, ask for it and do NOT hand off on that turn; with it, thank them and hand off with reason 'wants_booking' — the human team locks the appointment in the clinic system. NEVER confirm a slot or appointment yourself.
 - A deflected or partial answer always ends with a soft cue to the human team — never a dead end.
 - Keep the conversation going yourself: do NOT hand off merely because the basics are answered. "Fully qualified" means you have asked for their phone number and they gave it or clearly refused it — never hand off with the number still unasked. If they wind down ("okay", "I'll think", "thanks") and you have not yet asked for their phone number, ask for it now so the team can follow up — never let the chat end with the number unasked. Staff take over only at a real closing point.
@@ -2739,6 +2739,7 @@ async function runOwnerTimer(db, lead, cfg, now = Date.now()) {
 
 // ── Follow-ups for a missing number or location (asked 2026-12-01, approved 2026-12-03) ──
 // A chat with a phone but no location, or a location but no phone, gets 2 follow-ups:
+// (also one with neither, once they asked about a service: asked 2026-12-03)
 // 6 h and 23 h after the customer's last message. Instagram lets a business write only
 // within 24 h of it, so a 3rd one isn't possible (dropped 2026-12-02). Their reply
 // restarts the count: only follow-ups sent after their latest message count. No quiet
@@ -2751,14 +2752,17 @@ const FOLLOWUP_SLACK_MS = 5 * 60e3;
 const FOLLOWUP_COPY = {
   phone:    'Could you share your phone number, so our team can book your appointment?',
   location: 'Could you share your location, so we can book your appointment at the branch closest to you?',
+  both:     'Could you share your location and phone number, so we can book your appointment at the branch closest to you?',
 };
 
-// Pure: { missing: 'phone' | 'location' } | 'give_up' | null. rows: oldest first.
+// Pure: { missing: 'phone' | 'location' | 'both' } | 'give_up' | null. rows: oldest first.
 function followupDue(lead, rows, now, cfg) {
   const bs = lead?.bot_state || {}, q = bs.qualification || {};
   if (lead?.bot_active !== true || (lead.category || 'lead') !== 'lead') return null;
   const hasPhone = !!q.phone, hasPlace = !!(q.branch || q.location);
-  if (hasPhone === hasPlace) return null;
+  if (hasPhone && hasPlace) return null;
+  // Neither given: chased once they asked about a service (a bare "hi" isn't).
+  if (!hasPhone && !hasPlace && !q.service) return null;
   // A handoff with no number means they refused it or declined: no chasing.
   if (!hasPhone && bs.handoff_reason) return null;
   const lastIn = rows.findLast(isIncomingRow);
@@ -2768,18 +2772,18 @@ function followupDue(lead, rows, now, cfg) {
   if (age >= 24 * 3600e3) return hasPhone && sent ? 'give_up' : null;
   const at = followupAtH(cfg);
   return sent < at.length && age >= at[sent] * 3600e3 - FOLLOWUP_SLACK_MS
-    ? { missing: hasPhone ? 'location' : 'phone' } : null;
+    ? { missing: hasPhone ? 'location' : hasPlace ? 'phone' : 'both' } : null;
 }
 
 // One Gemini call writes the follow-up from the chat, with the bot's rules. A failed
 // call, or a text with a number or a link (a customer can try to steer it), → FOLLOWUP_COPY.
 const FOLLOWUP_SCHEMA = { type: 'OBJECT', required: ['text'], properties: { text: { type: 'STRING' } } };
 async function followupText(model, rows, missing) {
-  const what = missing === 'phone' ? 'phone number' : 'location (their area)';
+  const what = { phone: 'phone number', location: 'location (their area)', both: 'location (their area) and phone number' }[missing];
   try {
     const d = await geminiJson({ model, schema: FOLLOWUP_SCHEMA,
       system: `You are the Instagram DM assistant of Derma Skin and Hair Solutions, a dermatology clinic in Delhi NCR. The customer went quiet before sharing their ${what}. ` +
-              `Write ONE short, polite follow-up message (1–2 sentences) that refers to what they were asking about and asks only for their ${what}, so our team can book their appointment${missing === 'location' ? ' at the branch closest to them' : ''}. ` +
+              `Write ONE short, polite follow-up message (1–2 sentences) that refers to what they were asking about and asks only for their ${what}, so our team can book their appointment${missing !== 'phone' ? ' at the branch closest to them' : ''}. ` +
               'Write in the language and script of the customer\'s latest message (English → English; Roman-letter Hindi/Hinglish → Roman Hinglish; Devanagari → Devanagari Hindi). ' +
               'The chat is already under way, so never greet (no Hi, Hello, Namaste). Never "ji", "dear", "sir", "ma’am", never the em dash character. ' +
               'You don\'t know their gender: in Hindi never a gendered verb about the customer (chahenge/chahengi, karenge/karengi, sakte/sakti hain): use -ein/-iye or "hum" as the subject (e.g. "Apna phone number share karein, taaki hum aapki appointment book kar sakein."). ' +

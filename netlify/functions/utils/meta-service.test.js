@@ -776,7 +776,7 @@ assert.equal(extractComments({}).length, 0);
       assert.deepEqual(sent[0].generationConfig.responseSchema.properties.qualification.properties.nearest_branch.enum,
                        ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside', 'unclear']);
       // Asked 2026-12-03: a typo it can fix is that place; one it can't is "unclear".
-      assert.match(sent[0].systemInstruction.parts[0].text, /"gurgoan" → Gurgaon[^\n]*\(e\.g\. "gurum"\), nearest_branch is "unclear"/);
+      assert.match(sent[0].systemInstruction.parts[0].text, /"gurgoan" → Gurgaon[^\n]*A name you don't recognise as a real place is "unclear", even when it ends in Nagar[^\n]*"xyarht nagar" is not Kirti Nagar/);
 
       // empty candidates → throws
       global.fetch = async () => ({ ok: true, json: async () => ({ candidates: [] }) });
@@ -4088,9 +4088,14 @@ assert.equal(extractComments({}).length, 0);
     assert.equal(due(lead(PHONE), 24.5), null, 'no follow-up ran → nothing to give up on');
     // Their reply restarts the count: follow-ups before their latest message don't count.
     assert.deepEqual(due(lead(PHONE, { followups: [at(-20), at(-1)] }), 6), { missing: 'location' });
-    // Never: both known, neither known, bot off, staff replied, a non-lead, a handoff without a number.
+    // Neither given (asked 2026-12-03): both asked for, at the same times, once a service came up; no give-up (no number).
+    assert.deepEqual(due(lead({ service: 'X' }), 6), { missing: 'both' });
+    assert.deepEqual(due(lead({ service: 'X' }, { followups: [at(6)] }), 23), { missing: 'both' });
+    assert.equal(due(lead({ service: 'X' }, { followups: [at(6), at(23)] }), 24.5), null);
+    assert.equal(due(lead({}), 6), null, 'a bare "hi" is not chased');
+    assert.equal(due(lead({ service: 'X' }, { handoff_reason: 'declined' }), 6), null);
+    // Never: both known, bot off, staff replied, a non-lead, a handoff without a number.
     assert.equal(due(lead({ ...PHONE, ...PLACE }), 6), null);
-    assert.equal(due(lead({ service: 'X' }), 6), null);
     assert.equal(due({ ...lead(PHONE), bot_active: false }, 6), null);
     assert.equal(due(lead(PHONE), 6, [IN, { direction: 'outgoing', is_bot: false, message: 'Hi, staff here', created_at: at(1) }]), null);
     assert.equal(due({ ...lead(PHONE), category: 'misc' }, 6), null);
@@ -4135,6 +4140,10 @@ assert.equal(extractComments({}).length, 0);
     // a number or a link in the model's text → the fixed line
     st = await run(lead(PLACE), 6, 'Call us on 98765 43210 to book.');
     assert.equal(st.sends[0].message.text, 'Could you share your phone number, so our team can book your appointment?');
+    // neither given → asks for both (model prompt, and the fixed line on a bad text)
+    st = await run(lead({ service: 'X' }), 6, 'Call 98765 43210.');
+    assert.match(st.gemini[0].systemInstruction.parts[0].text, /asks only for their location \(their area\) and phone number[^]*at the branch closest to them/);
+    assert.equal(st.sends[0].message.text, 'Could you share your location and phone number, so we can book your appointment at the branch closest to you?');
     // not due → nothing at all
     st = await run(lead(PHONE), 3);
     assert.equal(st.r, null);
