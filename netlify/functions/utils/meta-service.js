@@ -156,7 +156,7 @@ function createSupabaseClient() {
 
     async getLeadById(id) {
       const res = await fetch(
-        `${url}/rest/v1/leads?id=eq.${encodeURIComponent(id)}&select=id,branch_id,instagram_user_id,facebook_user_id,whatsapp_user_id,source,bot_state&limit=1`,
+        `${url}/rest/v1/leads?id=eq.${encodeURIComponent(id)}&select=id,branch_id,instagram_user_id,facebook_user_id,whatsapp_user_id,source,bot_state,bot_active,category&limit=1`,
         { headers }
       );
       if (!res.ok) throw new Error(`lead fetch failed: ${res.status} ${await res.text()}`);
@@ -3103,7 +3103,9 @@ async function botReply(lead, ev, platform, inboundRow = null) {
     if (delayMs > 0 && inboundRow?.id) {
       await new Promise(r => setTimeout(r, delayMs));
       if (await yieldsToBurst(db, lead.id, inboundRow, {})) return { skipped: 'burst' };
-      lead = (await db.getLeadById(lead.id)) || lead;   // staff may have replied meanwhile
+      // Staff may have taken over meanwhile. Merged: the re-read has only some columns
+      // (without bot_active every turn read as paused and nothing was sent, live 2026-12-03).
+      lead = { ...lead, ...(await db.getLeadById(lead.id)) };
     }
     const rows = await db.listRecentMessages(lead.id, 10);
     // Paused (staff took over, or a hard handoff) → staff have it, unless it went

@@ -1780,19 +1780,25 @@ assert.equal(extractComments({}).length, 0);
       assert.equal(r.skipped, 'burst');
       assert.equal(c.gemini.length, 0, 'no model call for the turn that yields');
       // The newest message, nothing after it: the turn re-reads the lead and replies once.
+      // The re-read returns only the columns its select asks for, like PostgREST (live 2026-12-03:
+      // bot_active wasn't selected, so every turn read as paused and nothing was sent).
+      const reread = (row) => (url) => {
+        const cols = decodeURIComponent(url.match(/select=([^&]+)/)[1]).split(',');
+        return { ok: true, json: async () => [Object.fromEntries(cols.filter(k => k in row).map(k => [k, row[k]]))] };
+      };
       c = botMock({ config: DELAY, history: [M1, M2], decision: REPLY_DECISION });
       const mocked = global.fetch;
       global.fetch = async (url, opts = {}) => url.includes('/leads?id=eq.') && !opts.method
-        ? { ok: true, json: async () => [LEAD] } : mocked(url, opts);
-      r = await botReply(LEAD, { ...EV, messageText: M2.message }, 'instagram', M2);
+        ? reread({ ...LEAD, bot_active: true })(url) : mocked(url, opts);
+      r = await botReply({ ...LEAD, bot_active: true }, { ...EV, messageText: M2.message }, 'instagram', M2);
       assert.equal(r.sent, true);
       assert.equal(c.sends.length, 1);
       // Staff replied during the wait: the re-read lead has the bot off.
       c = botMock({ config: DELAY, history: [M1, M2], decision: REPLY_DECISION });
       const m2 = global.fetch;
       global.fetch = async (url, opts = {}) => url.includes('/leads?id=eq.') && !opts.method
-        ? { ok: true, json: async () => [{ ...LEAD, bot_active: false }] } : m2(url, opts);
-      r = await botReply(LEAD, { ...EV, messageText: M2.message }, 'instagram', M2);
+        ? reread({ ...LEAD, bot_active: false })(url) : m2(url, opts);
+      r = await botReply({ ...LEAD, bot_active: true }, { ...EV, messageText: M2.message }, 'instagram', M2);
       assert.equal(r.skipped, 'bot_inactive');
     }
 
