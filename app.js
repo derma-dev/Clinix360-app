@@ -1301,6 +1301,7 @@ const DEFAULT_CHATBOT_CONFIG = {
     owner_no_reply:'Thanks for waiting! Our team will get in touch with you here about this soon. 🙏',
     qualified:     'Our team will get in touch as soon as possible. Is there anything else I can help you with?',
     out_of_area:   'Thank you for sharing your details, our team will be in touch soon.',   // close for a customer outside Delhi NCR
+    location_unclear: 'Sorry, I couldn’t recognise that location. Could you share your area again, so we can book your appointment at the branch closest to you?',   // a location the bot can't place (typo); asked once
     // S12b G2 guardrails (GQ3); the server has the same lines as fallbacks.
     redirect:      'Sorry, I can’t help with that. I can help with our treatments, prices and appointments 😊 What would you like to know?',
     abuse:         'Sorry, I can’t help with that. If you’d like help with a treatment or an appointment, our team is happy to help.',
@@ -1311,6 +1312,7 @@ const DEFAULT_CHATBOT_CONFIG = {
   conversation_age_cap_days: 7,      // days of silence that start a new conversation (caps nothing)
   resume_after_hours: 48,            // S12c: a chat staff took over is the bot's again after this many quiet hours (0 = never)
   handback_phrase: '',               // S12c: a staff message containing this gives the chat back to the bot ('' = off, under 8 chars ignored)
+  reply_delay_seconds: 15,           // wait after each customer message; a newer one restarts it → one reply to all
   lead_quiet_hours: 2,               // S2: a chat this long without a message settles → lead push (bot-hourly)
   owner_remind_hours: 2,             // S6: unanswered owner price question → one Telegram reminder
   owner_fallback_hours: 20,          // S6: still unanswered → customer gets canned.owner_no_reply, lead pushed
@@ -1359,6 +1361,7 @@ function renderChatbotConfig() {
   set('chatbot-resume-after-hours', cfg.resume_after_hours);
   set('chatbot-handback-phrase', cfg.handback_phrase || '');
   set('chatbot-lead-quiet-hours', cfg.lead_quiet_hours);
+  set('chatbot-reply-delay-seconds', cfg.reply_delay_seconds);
   set('chatbot-owner-remind-hours', cfg.owner_remind_hours);
   set('chatbot-owner-fallback-hours', cfg.owner_fallback_hours);
   set('chatbot-alert-email', cfg.alert_email || '');
@@ -1406,6 +1409,8 @@ function collectChatbotConfigFromForm() {
     resume_after_hours: num('chatbot-resume-after-hours', 0, DEFAULT_CHATBOT_CONFIG.resume_after_hours),
     handback_phrase:  (val('chatbot-handback-phrase') || '').trim(),
     // decimals allowed so a live test can use minutes (0.05 h = 3 min)
+    // 0 = reply at once; max 30 so the turn fits the function's 60 s
+    reply_delay_seconds: Math.min(30, num('chatbot-reply-delay-seconds', 0, DEFAULT_CHATBOT_CONFIG.reply_delay_seconds)),
     lead_quiet_hours: Math.max(0.05, parseFloat(val('chatbot-lead-quiet-hours')) || DEFAULT_CHATBOT_CONFIG.lead_quiet_hours),
     owner_remind_hours: Math.max(0.01, parseFloat(val('chatbot-owner-remind-hours')) || DEFAULT_CHATBOT_CONFIG.owner_remind_hours),
     // under 24 h: the fallback message must land inside Instagram's reply window

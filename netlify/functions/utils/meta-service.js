@@ -1614,7 +1614,7 @@ const ASSISTANT_DECISION_SCHEMA = {
         phone:          { type: 'STRING' },
         location:       { type: 'STRING' },
         // The branch closest to `location`, or 'outside' Delhi NCR (asked 2026-12-01, option B).
-        nearest_branch: { type: 'STRING', enum: ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside'] },
+        nearest_branch: { type: 'STRING', enum: ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside', 'unclear'] },
         branch:         { type: 'STRING' },
         preferred_time: { type: 'STRING' },
       },
@@ -1652,7 +1652,7 @@ HARD RULES — breaking any is a failure:
 - The system opens the first message with its own greeting line, so never greet yourself (no "Hi", "Hello", "Welcome to…"): start with the answer. A message that only greets ("hi", "hello") asks nothing: reply only with a short offer to help, such as "How can I help you today?", and do NOT ask about a treatment or service.
 - Give a price ONLY when the customer asks what something costs; when they ask anything else about a treatment, answer it without the price. When you do give a price, call it the standard price and add, in your own words, that the final price depends on their current condition, naming the concern they mentioned if they mentioned one (acne, pigmentation, hair fall), in the customer's language (English: "The standard price for Carbon Facial is ₹3,750 per session; the final price depends on your current skin condition."; with a concern: "…; the final price depends on the current condition of your acne."; Hinglish: "Carbon Facial ka standard price ₹3,750 per session hai; final price aapki current skin condition par depend karta hai."), and end the reply by inviting them to book a free consultation with our specialist (e.g. "Would you like to book a free consultation with our specialist?"; in Hinglish "Kya hum aapke liye specialist ke saath free consultation book karein?"): that is the reply's only question; ask for the visit details after they answer it. The consultation invite comes only after a price: any other answered question goes straight to the visit-details question below. Say "specialist", never "doctor".
 - Getting the visit details: once their question is answered (or they say yes to a consultation), ask in ONE question, in your own words, for their location and phone number so we can book their appointment at the branch closest to them. Do NOT name our branches in it, and never ask them to pick a branch: name branches only when the customer asks where we are (e.g. "May I know your location and phone number, so we can book your appointment at the branch closest to you?"; Hinglish: "Apni location aur phone number share karein, taaki hum aapke sabse paas wali branch mein appointment book kar sakein."). Never ask for a day or time. After that, ask only for what is still missing. Extract anything they reveal into qualification (phone verbatim; service = the exact KB service name when they name one; preferred_time, only when they mention a day or time themselves, = the exact date worked out from the "Now" line, e.g. "tomorrow 2pm" → "Fri, 20 Nov 2026, 2:00 pm", with a vague part kept in words: "Sat, 21 Nov 2026, evening"; only the date and time, never other words). Never re-ask something the conversation already answered — if they named a branch or area (even two), note it and move on. Ask for the phone number at most twice in the whole chat; if it is still unanswered, move on.
-- Nearest branch: once the customer has given their location (an area, colony, sector, city or pincode), fill qualification.location with it and qualification.nearest_branch with the branch closest to it by road. Our branches: Janakpuri (A1/291, Pankha Road, New Delhi 110058), Kirti Nagar (D-13, Near Round Circle, Utkarsh Small Finance Bank, New Delhi 110015), Dwarka Sec 12 (Plot No. 16, 3rd Floor, Near PNB, Sector 12, Dwarka, New Delhi 110078). Anywhere in Delhi NCR, including Gurgaon, Noida, Faridabad and Ghaziabad, gets its nearest branch (e.g. Moti Nagar → Kirti Nagar, Gurgaon → Dwarka Sec 12, Uttam Nagar → Janakpuri). Only a place outside Delhi NCR is "outside". Leave nearest_branch empty until they give a location; never guess one from anything else.
+- Nearest branch: once the customer has given their location (an area, colony, sector, city or pincode), fill qualification.location with it and qualification.nearest_branch with the branch closest to it by road. Our branches: Janakpuri (A1/291, Pankha Road, New Delhi 110058), Kirti Nagar (D-13, Near Round Circle, Utkarsh Small Finance Bank, New Delhi 110015), Dwarka Sec 12 (Plot No. 16, 3rd Floor, Near PNB, Sector 12, Dwarka, New Delhi 110078). Anywhere in Delhi NCR, including Gurgaon, Noida, Faridabad and Ghaziabad, gets its nearest branch (e.g. Moti Nagar → Kirti Nagar, Gurgaon → Dwarka Sec 12, Uttam Nagar → Janakpuri). Only a place outside Delhi NCR is "outside". A misspelt place you can confidently correct counts as that place: put the corrected name in qualification.location (e.g. "gurgoan" → Gurgaon, "dwaraka" → Dwarka). If you can't tell which real place they mean (e.g. "gurum"), nearest_branch is "unclear": never guess a branch or "outside" for it. Leave nearest_branch empty until they give a location; never guess one from anything else.
 - Soft booking: once a lead is engaged, work toward a consultation visit. When they want to book, confirm what you have (service, branch). Without their phone number yet, ask for it and do NOT hand off on that turn; with it, thank them and hand off with reason 'wants_booking' — the human team locks the appointment in the clinic system. NEVER confirm a slot or appointment yourself.
 - A deflected or partial answer always ends with a soft cue to the human team — never a dead end.
 - Keep the conversation going yourself: do NOT hand off merely because the basics are answered. "Fully qualified" means you have asked for their phone number and they gave it or clearly refused it — never hand off with the number still unasked. If they wind down ("okay", "I'll think", "thanks") and you have not yet asked for their phone number, ask for it now so the team can follow up — never let the chat end with the number unasked. Staff take over only at a real closing point.
@@ -1969,6 +1969,8 @@ const GUARD_COPY = {
   kb_miss_other: 'I don’t have that information right now. You can ask our team when you visit 😊',
   // The close for a customer outside Delhi NCR (asked 2026-12-02); console-editable as canned.out_of_area.
   out_of_area: 'Thank you for sharing your details, our team will be in touch soon.',
+  // A location the bot can't place, a typo like "gurum" (asked 2026-12-03); asked once.
+  location_unclear: 'Sorry, I couldn’t recognise that location. Could you share your area again, so we can book your appointment at the branch closest to you?',
 };
 
 // The clinic wants no em dash in what customers read (asked 2026-12-01); the prompt
@@ -2035,6 +2037,7 @@ function mergeBotState(prev, decision, items = []) {
 const branchLabel = (q = {}) => !q.branch ? ''
   : q.branch_source === 'location' ? `${q.branch} (nearest to ${q.location})`
   : q.branch_source === 'outside'  ? `${q.branch} (Outside service area: ${q.location})`
+  : q.branch_source === 'unclear'  ? `${q.branch} (location unclear: ${q.location})`
   : q.branch;
 
 function qualificationBits(q = {}) {
@@ -2982,15 +2985,19 @@ function inferBranch(q, near, branches, cfg) {
   if (!q.location || !near) return;
   if (near === 'outside') {
     if (q.branch_source === 'outside') return;
-    const withWa = branches.filter(b => cfg?.branch_whatsapp?.[b.name]);
-    const pool = withWa.length ? withWa : branches;
-    if (!pool.length) return;
-    q.branch = pool[Math.floor(Math.random() * pool.length)].name;
-    q.branch_source = 'outside';
+    const b = randomBranch(branches, cfg);
+    if (b) { q.branch = b.name; q.branch_source = 'outside'; }
     return;
   }
   const b = branches.find(x => x.name === near);
   if (b) { q.branch = b.name; q.branch_source = 'location'; }
+}
+
+// Any branch with a WhatsApp number (any branch when none has one), so the alert reaches someone.
+function randomBranch(branches, cfg) {
+  const withWa = branches.filter(b => cfg?.branch_whatsapp?.[b.name]);
+  const pool = withWa.length ? withWa : branches;
+  return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
 }
 
 function closingTurn(bs, text, cfg) {
@@ -3047,6 +3054,18 @@ async function botReply(lead, ev, platform, inboundRow = null) {
     if (mode === 'off') return { skipped: 'mode_off' };
 
     const db   = createSupabaseClient();
+    // Asked 2026-12-03: wait reply_delay_seconds after each message. A newer message restarts
+    // the wait (its own turn waits again and this one yields), so the customer gets one reply
+    // to everything they sent meanwhile: the newest turn's history holds it all. A share,
+    // image or safety-net message doesn't yield (yieldsToBurst). Bounded by the function's 60 s.
+    // ponytail: two messages in one webhook payload run one after the other, so the first
+    // can't see the second; key the wait on the payload if Meta starts batching DMs.
+    const delayMs = Math.min(30, Number(cfg.reply_delay_seconds ?? 0)) * 1000;
+    if (delayMs > 0 && inboundRow?.id) {
+      await new Promise(r => setTimeout(r, delayMs));
+      if (await yieldsToBurst(db, lead.id, inboundRow, {})) return { skipped: 'burst' };
+      lead = (await db.getLeadById(lead.id)) || lead;   // staff may have replied meanwhile
+    }
     const rows = await db.listRecentMessages(lead.id, 10);
     // Paused (staff took over, or a hard handoff) → staff have it, unless it went
     // quiet (R4). The flip happens in shadow too, the one write shadow makes: else
@@ -3178,6 +3197,20 @@ async function botReply(lead, ev, platform, inboundRow = null) {
     if (branch) q.branch = branch.name;
     if (q.branch !== prevBranch) delete q.branch_source;
     else if (!q.branch || q.branch_source) inferBranch(q, decision.qualification?.nearest_branch, branches, cfg);
+    // A location the model can't place, a typo like "gurum" (asked 2026-12-03): no lead yet, the
+    // customer is asked once to share it again. Still unclear the 2nd time → a random branch,
+    // like outside NCR, so the lead isn't lost. A safety or owner handoff goes ahead as it is.
+    if (decision.qualification?.nearest_branch === 'unclear' && q.location && !q.branch
+        && decision.category === 'lead' && (!decision.handoff || SOFT_HANDOFFS.includes(decision.reason))) {
+      if (!botState.location_reasked) {
+        botState.location_reasked = q.location;
+        delete q.location;
+        decision = { ...decision, handoff: false, reason: null, reply: cannedCopy(cfg, 'location_unclear') };
+      } else {
+        const b = randomBranch(branches, cfg);
+        if (b) { q.branch = b.name; q.branch_source = 'unclear'; }
+      }
+    }
     // The dashboard files the lead where its alert goes (asked 2026-12-02). Like routeLeadFromReply,
     // only a lead still on the META_BRANCH_ID fallback moves, or one on a branch the bot itself
     // worked out earlier (the customer may name another): a staff move is never undone.

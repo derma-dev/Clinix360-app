@@ -774,7 +774,9 @@ assert.equal(extractComments({}).length, 0);
       // Item 3: the nearest branch, from the addresses (2026-12-02); outside Delhi NCR = 'outside'.
       assert.match(sent[0].systemInstruction.parts[0].text, /qualification\.nearest_branch[^\n]*Plot No\. 16[^\n]*Only a place outside Delhi NCR is "outside"/);
       assert.deepEqual(sent[0].generationConfig.responseSchema.properties.qualification.properties.nearest_branch.enum,
-                       ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside']);
+                       ['Janakpuri', 'Kirti Nagar', 'Dwarka Sec 12', 'outside', 'unclear']);
+      // Asked 2026-12-03: a typo it can fix is that place; one it can't is "unclear".
+      assert.match(sent[0].systemInstruction.parts[0].text, /"gurgoan" → Gurgaon[^\n]*\(e\.g\. "gurum"\), nearest_branch is "unclear"/);
 
       // empty candidates → throws
       global.fetch = async () => ({ ok: true, json: async () => ({ candidates: [] }) });
@@ -1741,6 +1743,57 @@ assert.equal(extractComments({}).length, 0);
       await botReply({ ...LEAD, branch_id: 'KN', bot_state: inferred }, { ...EV, messageText: 'actually janakpuri is better' }, 'instagram');
       assert.deepEqual(moved(c), ['JPR']);
       delete process.env.META_BRANCH_ID;
+
+      // Asked 2026-12-03: a location the model can't place ("gurum") → asked once again, no lead yet.
+      const GURUM = { ...REPLY_DECISION, handoff: true, reason: 'qualified', reply: 'Our team will get in touch…',
+                      qualification: { service: 'LHR FULL BODY P/S', location: 'gurum', nearest_branch: 'unclear', phone: '7878955410' } };
+      const SEEN = [{ id: 'b1', direction: 'outgoing', is_bot: true, message: 'Your location and phone number?' }];
+      c = botMock({ config: WA, history: SEEN, decision: GURUM });
+      r = await botReply(LEAD, { ...EV, messageText: 'gurum and 7878955410' }, 'instagram');
+      assert.equal(c.sends[0].message.text, 'Sorry, I couldn’t recognise that location. Could you share your area again, so we can book your appointment at the branch closest to you?');
+      assert.equal(r.sent, true, 'no handoff, no lead alert');
+      assert.equal(qOf(c).location, undefined);
+      assert.equal(qOf(c).branch, undefined);
+      assert.equal(qOf(c).phone, '7878955410', 'the number is kept');
+      assert.equal(c.patches[0].body.bot_state.location_reasked, 'gurum');
+      // Unclear again → a random branch, so the lead isn't lost; the summary says why.
+      const asked = { location_reasked: 'gurum', qualification: { service: 'LHR FULL BODY P/S', phone: '7878955410' } };
+      c = botMock({ config: WA, history: SEEN, decision: { ...GURUM, qualification: { location: 'xyzpur', nearest_branch: 'unclear' } } });
+      r = await botReply({ ...LEAD, bot_state: asked }, { ...EV, messageText: 'xyzpur' }, 'instagram');
+      assert.equal(r.handoff, 'qualified');
+      assert.match(r.summary, /branch Kirti Nagar \(location unclear: xyzpur\)/);
+      assert.equal(c.sends[0].message.text, 'Our team will get in touch as soon as possible. Is there anything else I can help you with?');
+      // A corrected spelling is just a location (the model fixes it): routed as usual.
+      c = botMock({ config: WA, history: SEEN, decision: { ...GURUM, qualification: { location: 'Gurugram', nearest_branch: 'Kirti Nagar', phone: '7878955410' } } });
+      r = await botReply({ ...LEAD, bot_state: asked }, { ...EV, messageText: 'gurugram' }, 'instagram');
+      assert.match(r.summary, /branch Kirti Nagar \(nearest to Gurugram\)/);
+    }
+
+    // Asked 2026-12-03: wait reply_delay_seconds after each message; a newer one restarts the wait
+    // (this turn yields to the newer turn, which answers everything since the last reply).
+    {
+      const DELAY = CFG('live', { reply_delay_seconds: 0.05 });
+      const M1 = { id: 'm1', direction: 'incoming', message: 'prp price?', created_at: '2026-12-03T10:00:00Z' };
+      const M2 = { id: 'm2', direction: 'incoming', message: 'and gfc?', created_at: '2026-12-03T10:00:05Z' };
+      let c = botMock({ config: DELAY, history: [M1, M2], decision: REPLY_DECISION });
+      let r = await botReply(LEAD, { ...EV, messageText: M1.message }, 'instagram', M1);
+      assert.equal(r.skipped, 'burst');
+      assert.equal(c.gemini.length, 0, 'no model call for the turn that yields');
+      // The newest message, nothing after it: the turn re-reads the lead and replies once.
+      c = botMock({ config: DELAY, history: [M1, M2], decision: REPLY_DECISION });
+      const mocked = global.fetch;
+      global.fetch = async (url, opts = {}) => url.includes('/leads?id=eq.') && !opts.method
+        ? { ok: true, json: async () => [LEAD] } : mocked(url, opts);
+      r = await botReply(LEAD, { ...EV, messageText: M2.message }, 'instagram', M2);
+      assert.equal(r.sent, true);
+      assert.equal(c.sends.length, 1);
+      // Staff replied during the wait: the re-read lead has the bot off.
+      c = botMock({ config: DELAY, history: [M1, M2], decision: REPLY_DECISION });
+      const m2 = global.fetch;
+      global.fetch = async (url, opts = {}) => url.includes('/leads?id=eq.') && !opts.method
+        ? { ok: true, json: async () => [{ ...LEAD, bot_active: false }] } : m2(url, opts);
+      r = await botReply(LEAD, { ...EV, messageText: M2.message }, 'instagram', M2);
+      assert.equal(r.skipped, 'bot_inactive');
     }
 
     // 8c) The number for a known service + branch → the fixed closing goes out at once,
