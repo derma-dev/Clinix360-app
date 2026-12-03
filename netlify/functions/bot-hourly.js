@@ -2,7 +2,7 @@
 // Netlify Scheduled Function: bot-hourly
 // Runs every hour, on the hour.
 // Any mode (review R8): bot_events rows older than 90 days are deleted.
-// Shadow or live (S11c P4): the price sheet → settings.price_list (syncPriceSheet).
+// Shadow or live (S11c P4): Clinix360 prices → settings.price_list (syncPrices, P9).
 // Shadow mode: nothing else (drafts are reviewed in the console, review R7).
 // Live mode:
 // S6: open owner price questions → reminder (owner_remind_hours, default 2) or
@@ -13,7 +13,7 @@
 // ============================================================
 
 const { schedule } = require('@netlify/functions');
-const { createSupabaseClient, getBotConfig, pushLead, ownerQuestionOpen, runOwnerTimer, syncPriceSheet } = require('./utils/meta-service');
+const { createSupabaseClient, getBotConfig, pushLead, ownerQuestionOpen, runOwnerTimer, syncPrices } = require('./utils/meta-service');
 
 // ponytail: only chats active in the 48 h before they went quiet are checked, so a
 // push that keeps failing gives up after 2 days (we were emailed on the first failure).
@@ -38,11 +38,11 @@ const handler = async () => {
     if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
   } catch (e) { console.error('[bot-hourly] bot_events clean-up failed:', e.message); }
   const cfg = (await getBotConfig()) || {};
-  // S11c P4: the price sheet, any mode but off. A failure keeps the last list and
-  // logs a bot_events row once a day (syncPriceSheet), and never stops the work below.
+  // S11c P4/P9: Clinix360 prices, any mode but off. A failure keeps the last list and
+  // logs a bot_events row once a day (syncPrices), and never stops the work below.
   if (cfg.mode === 'shadow' || cfg.mode === 'live') {
-    try { console.log('[bot-hourly] price sheet:', (await syncPriceSheet()) || 'not set up'); }
-    catch (e) { console.error('[bot-hourly] price sheet sync failed:', e.message); }
+    try { console.log('[bot-hourly] prices:', (await syncPrices()) || 'not set up'); }
+    catch (e) { console.error('[bot-hourly] price sync failed:', e.message); }
   }
   if (cfg.mode !== 'live') return { statusCode: 200 };
 

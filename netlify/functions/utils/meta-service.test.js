@@ -3830,374 +3830,228 @@ assert.equal(extractComments({}).length, 0);
     for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'INTERNAL_FUNCTION_SECRET']) delete process.env[k];
   }
 
-  // ── S11c P1: Google Sheets as the service account; writes only to 'Bot answers' (Q36) ──
+  // ── S11c P9: prices from Clinix360 (asked 2026-12-03); the owner's prices in our owner_prices row ──
   {
-    const crypto = require('node:crypto');
-    const { googleToken, sheetsApi, readSheet, appendAnswerRow, clearAnswerRow } = require('./meta-service');
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-    const SA = 'price-sheet@proj.iam.gserviceaccount.com';
     process.env.SUPABASE_URL = 'http://supabase.test';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'service_key';
-    const json = (v, status = 200) => ({ ok: status < 400, status, json: async () => v, text: async () => JSON.stringify(v) });
-    // sheets: one answer per Sheets call, in order
-    const g = ({ key = { client_email: SA, private_key: privateKey }, token = json({ access_token: 'GTOKEN', expires_in: 3599 }), sheets = [] } = {}) => {
-      const st = { calls: [], sheets: [] };
-      global.fetch = async (url, opts = {}) => {
-        st.calls.push(String(url));
-        if (url.startsWith('http://supabase.test/rest/v1/secrets?key=eq.google')) return json(key ? [{ value: key }] : []);
-        if (url === 'https://oauth2.googleapis.com/token') { st.tokenBody = Object.fromEntries(opts.body); return token; }
-        if (url.startsWith('https://sheets.googleapis.com/v4/spreadsheets/')) {
-          st.sheets.push({ url, method: opts.method || 'GET', body: opts.body, auth: opts.headers.Authorization });
-          return sheets.shift() || json({});
-        }
-        throw new Error('unexpected fetch ' + url);
-      };
-      return st;
-    };
-
-    // Token: an RS256 JWT with our claims, signed by the stored key, swapped at Google's token endpoint
-    const NOW = Date.parse('2026-10-14T06:00:00Z');
-    let st = g();
-    assert.deepEqual(await googleToken(NOW), { token: 'GTOKEN', email: SA });
-    assert.equal(st.tokenBody.grant_type, 'urn:ietf:params:oauth:grant-type:jwt-bearer');
-    const [h, p, sig] = st.tokenBody.assertion.split('.');
-    const part = (s) => JSON.parse(Buffer.from(s, 'base64url').toString());
-    assert.deepEqual(part(h), { alg: 'RS256', typ: 'JWT' });
-    assert.deepEqual(part(p), { iss: SA, scope: 'https://www.googleapis.com/auth/spreadsheets',
-                                aud: 'https://oauth2.googleapis.com/token', iat: NOW / 1000, exp: NOW / 1000 + 3600 });
-    assert.ok(crypto.verify('RSA-SHA256', Buffer.from(`${h}.${p}`), publicKey, Buffer.from(sig, 'base64url')), 'signature verifies');
-    g({ key: null });
-    await assert.rejects(googleToken(), /No Google key/);
-    g({ token: json({ error: 'invalid_grant', error_description: 'Invalid JWT Signature.' }, 400) });
-    await assert.rejects(googleToken(), /Google token failed: 400 Invalid JWT Signature/);
-
-    // Read: batchGet with unformatted values; a range with no values → []
-    st = g({ sheets: [json({ valueRanges: [{ range: 'Prices!A1:F3', values: [['SERVICES'], ['Name', 'Customer Price']] },
-                                           { range: "'Bot answers'!A:C" }] })] });
-    assert.deepEqual(await readSheet('SHEET_ID', ['Prices!A1:F3', "'Bot answers'!A:C"]),
-                     [[['SERVICES'], ['Name', 'Customer Price']], []]);
-    assert.equal(st.sheets[0].url, "https://sheets.googleapis.com/v4/spreadsheets/SHEET_ID/values:batchGet" +
-      "?valueRenderOption=UNFORMATTED_VALUE&ranges=Prices!A1%3AF3&ranges='Bot%20answers'!A%3AC");
-    assert.equal(st.sheets[0].auth, 'Bearer GTOKEN');
-
-    // Append: RAW, new rows, into 'Bot answers'!A:D; returns the range written. Clear: exactly that range.
-    st = g({ sheets: [json({ updates: { updatedRange: "'Bot answers'!A2:D2" } }), json({})] });
-    const r = await appendAnswerRow('SHEET_ID', ['2026-10-14 11:30', 'AKAR SKIN BOOSTER', '6000', 'akar price?']);
-    assert.equal(r, "'Bot answers'!A2:D2");
-    assert.equal(st.sheets[0].url, "https://sheets.googleapis.com/v4/spreadsheets/SHEET_ID/values/'Bot%20answers'!A%3AD:append" +
-      '?valueInputOption=RAW&insertDataOption=INSERT_ROWS');
-    assert.equal(st.sheets[0].method, 'POST');
-    assert.deepEqual(JSON.parse(st.sheets[0].body), { values: [['2026-10-14 11:30', 'AKAR SKIN BOOSTER', '6000', 'akar price?']] });
-    await clearAnswerRow('SHEET_ID', r);
-    assert.equal(st.sheets[1].url, "https://sheets.googleapis.com/v4/spreadsheets/SHEET_ID/values/'Bot%20answers'!A2%3AD2:clear");
-    assert.equal(st.sheets[1].method, 'POST');
-
-    // Write guard: anything outside 'Bot answers' throws before any fetch (not even the token)
-    st = g();
-    await assert.rejects(clearAnswerRow('SHEET_ID', 'Prices!A1'), /only write to the Bot answers tab/);
-    await assert.rejects(clearAnswerRow('SHEET_ID', "'Prices'!A1:F200"), /only write to the Bot answers tab/);
-    await assert.rejects(sheetsApi('SHEET_ID', `/values/${encodeURIComponent('Prices!A:F')}:append`, { method: 'POST' }), /Bot answers/);
-    await assert.rejects(sheetsApi('SHEET_ID', ':batchUpdate', { method: 'POST' }), /Bot answers/);
-    assert.equal(st.calls.length, 0);
-
-    // 429 → one retry, then it works. Twice → the error, no third try.
-    st = g({ sheets: [json({ error: { message: 'Quota exceeded' } }, 429), json({ valueRanges: [] })] });
-    assert.deepEqual(await sheetsApi('SHEET_ID', '/values:batchGet?ranges=A1', {}, 0), { valueRanges: [] });
-    assert.equal(st.sheets.length, 2);
-    st = g({ sheets: [json({}, 503), json({ error: { message: 'Backend Error' } }, 503)] });
-    await assert.rejects(sheetsApi('SHEET_ID', '/values:batchGet?ranges=A1', {}, 0), /Google Sheets 503: Backend Error/);
-    assert.equal(st.sheets.length, 2);
-
-    // 403 → names the service account, so the fix (share the sheet with it) is obvious
-    g({ sheets: [json({ error: { message: 'The caller does not have permission' } }, 403)] });
-    await assert.rejects(appendAnswerRow('SHEET_ID', ['x']), new RegExp(`does not have permission.*shared with ${SA.replace(/\./g, '\\.')}`));
-
-    // ── S11c P2: the sheet → settings.price_list; a bad read keeps the last list ──
-    const { parsePriceSheet, syncPriceSheet } = require('./meta-service');
-    const FIXES = { 'DOUBE CHIN': 'DOUBLE CHIN', MAINTAINANCE: 'MAINTENANCE' };
-    // Shaped like the real Prices tab. Service Numbers (col C) are unique, so a leak would show.
-    const PRICES = [
-      ['SERVICES', '', '', '', 'PACKAGES'],
-      ['Name', 'Customer Price', 'Service Number', '', 'Name', 'Customer Price'],
-      ['ACNE BUSTER 1s', 4500, 3001, '', 'LHR FULL BODY 6S + 2YR MAINTAINANCE', 35000],
-      ['CARBON BODY 1s', 6562.5, 4375, '', 'LHR FULL BODY 12S', 35000],
-      ['CONSULTATION', 750, 501, '', 'LHR FULL BODY (6S)+ 2 YR MAINTAINANCE + HYDRA (2S)', 35000],
-      ['CONSULTATION FREE', 0],
-      ['DOUBE CHIN 1s', 4500, 3002],
-      ['HYDRA FACIAL 1s', 3000, 2001],
-      ['NEW SERVICE', '', 9999],
-      ['PATCH TEST', 0, 7777],
-      ['Thread cog single ', '₹9,000', 6001],
-      [],
-    ];
-    const ANSWERS = [['Date', 'Item', 'Customer Price'], ['2026-10-14 11:30', 'AKAR SKIN BOOSTER', 6000], [], ['2026-10-14 12:00', 'GOLD FACIAL', 'ask']];
-    const items = parsePriceSheet(PRICES, ANSWERS, FIXES);
-    const of = (kind) => items.filter(i => i.kind === kind).map(i => [i.name, i.price]);
-    assert.deepEqual(of('service'), [['ACNE BUSTER 1s', 4500], ['CARBON BODY 1s', 6563], ['DOUBLE CHIN 1s', 4500],
-      ['HYDRA FACIAL 1s', 3000], ['NEW SERVICE', null], ['PATCH TEST', 0], ['Thread cog single', 9000]],
-      'fixes applied, consultation skipped, 6562.5 → 6563, blank → null, 0 stays 0, names trimmed, ₹9,000 text → 9000');
-    assert.deepEqual(of('package'), [['LHR FULL BODY 6S + 2YR MAINTENANCE', 35000], ['LHR FULL BODY 12S', 35000],
-      ['LHR FULL BODY (6S)+ 2 YR MAINTENANCE + HYDRA (2S)', 35000]]);
-    assert.deepEqual(of('owner'), [['AKAR SKIN BOOSTER', 6000], ['GOLD FACIAL', null]]);
-    for (const n of [3001, 4375, 501, 3002, 2001, 9999, 7777, 6001])
-      assert.ok(!JSON.stringify(items).includes(String(n)), `Service Number ${n} never leaves the sheet`);
-    assert.ok(!JSON.stringify(items).includes('Service Number'));
-    // header found by text: a moved block still parses; a renamed or missing header throws
-    assert.deepEqual(parsePriceSheet([['Name', 'Customer Price', 'Name', 'Customer Price'], ['A', 1, 'B', 2]], []),
-                     [{ kind: 'service', name: 'A', price: 1 }, { kind: 'package', name: 'B', price: 2 }]);
-    assert.throws(() => parsePriceSheet([PRICES[1].map(c => c === 'Customer Price' ? 'Price' : c)], []), /header missing/);
-    assert.throws(() => parsePriceSheet([['Name', 'Service Number', '', 'Name', 'Customer Price']], []), /header missing/,
-                  'a Services block without its price column never borrows the Packages one');
-    assert.throws(() => parsePriceSheet([], []), /header missing/);
-
     process.env.TELEGRAM_BOT_TOKEN = 'tg';
-    const p2 = ({ cfg = { price_sheet_id: 'SHEET_ID', price_name_fixes: FIXES }, prev = null,
-                  sheet = () => json({ valueRanges: [{ values: PRICES }, { values: ANSWERS }] }) } = {}) => {
-      const st = { upserts: [], tg: [], sheets: [], events: [] };
+    const json = (v, status = 200) => ({ ok: status < 400, status, json: async () => v, text: async () => JSON.stringify(v) });
+    const { parsePrices, syncPrices, handleOwnerUpdate, firstPriceIn } = require('./meta-service');
+    const NOW = Date.parse('2026-12-03T06:00:00Z'), HOUR = 3600e3;
+    const FIXES = { Duetexosme: 'Duetexosome' };
+    // Shaped like the real response (2026-12-03): a non-breaking space, a decimal, an API typo, Consultation.
+    const API = { updated_at: '2026-12-03T05:16:55.718Z', currency: 'INR',
+      services: [{ name: 'ACNE BUSTER P/S', price_incl_gst: 6600 }, { name: 'Consultation', price_incl_gst: 1100 },
+                 { name: 'Hair course ', price_incl_gst: 30000 }, { name: 'Duetexosme', price_incl_gst: 9000 },
+                 { name: 'HYDRA FACIAL P/S', price_incl_gst: 4400 }, { name: 'Add on', price_incl_gst: 1000 },
+                 { name: 'NEW', price_incl_gst: null }],
+      packages: [{ name: 'Duetexosome (6S) + PRP (8S)', price_incl_gst: 100300.1, includes: [{ service: 'HAIR PRP P/S', sessions: 8 }] },
+                 { name: 'LHR FULL BODY 12S + 1-yr maintenance', price_incl_gst: 68400, includes: [] }] };
+    const OWNER = { items: [{ name: 'AKAR SKIN BOOSTER', price: 6000, question: 'akar price?', added_at: '2026-12-01T10:00:00.000Z' }] };
+
+    const items = parsePrices(API, OWNER.items, FIXES);
+    const of = (kind) => items.filter(i => i.kind === kind).map(i => [i.name, i.price]);
+    assert.deepEqual(of('service'), [['ACNE BUSTER P/S', 6600], ['Hair course', 30000], ['Duetexosome', 9000],
+      ['HYDRA FACIAL P/S', 4400], ['Add on', 1000], ['NEW', null]], 'consultation skipped, spaces folded, our fixes, null kept');
+    assert.deepEqual(of('package'), [['Duetexosome (6S) + PRP (8S)', 100300], ['LHR FULL BODY 12S + 1-yr maintenance', 68400]], 'rounded to the rupee');
+    assert.deepEqual(of('owner'), [['AKAR SKIN BOOSTER', 6000]]);
+    assert.throws(() => parsePrices({ services: 'x', packages: [] }), /no services in the response/);
+    assert.throws(() => parsePrices({ services: [] }), /no packages in the response/);
+
+    // sets: the settings rows the code reads (upserts update them); api: the Clinix360 answer
+    const p9 = ({ cfg = { mode: 'live', model: 'm', kb: { entries: [] }, price_name_fixes: FIXES }, prev = null, owner = OWNER,
+                  api = () => json(API), upsertFails = false } = {}) => {
+      const st = { rows: { chatbot_config: cfg, price_list: prev, owner_prices: owner, telegram_owner: { chat_id: 42 } },
+                   upserts: [], tg: [], api: [], events: [], rest: [] };
       global.fetch = async (url, opts = {}) => {
         url = String(url);
         if (url === 'http://supabase.test/rest/v1/bot_events') { st.events.push(JSON.parse(opts.body)); return json(null, 201); }
         if (url.includes('/rest/v1/settings?key=eq.')) {
-          const v = { chatbot_config: cfg, price_list: prev, telegram_owner: { chat_id: 42 } }[url.split('key=eq.')[1].split('&')[0]];
+          const v = st.rows[url.split('key=eq.')[1].split('&')[0]];
           return json(v ? [{ value: JSON.stringify(v) }] : []);
         }
-        if (url === 'http://supabase.test/rest/v1/settings' && opts.method === 'POST') { st.upserts.push(JSON.parse(opts.body)); return json(null, 201); }
-        if (url.startsWith('http://supabase.test/rest/v1/secrets')) return json([{ value: { client_email: SA, private_key: privateKey } }]);
-        if (url === 'https://oauth2.googleapis.com/token') return json({ access_token: 'GTOKEN' });
-        if (url.startsWith('https://sheets.googleapis.com/')) { st.sheets.push(url); return sheet(); }
-        if (url.includes('api.telegram.org')) { st.tg.push(JSON.parse(opts.body)); return json({ ok: true, result: { message_id: 1 } }); }
+        if (url === 'http://supabase.test/rest/v1/settings' && opts.method === 'POST') {
+          if (upsertFails) return json({ message: 'db down' }, 503);
+          const b = JSON.parse(opts.body); st.upserts.push(b); st.rows[b.key] = JSON.parse(b.value); return json(null, 201);
+        }
+        if (url.startsWith('https://clinix360.ai/')) { st.api.push({ url, method: opts.method || 'GET', key: opts.headers?.['X-API-Key'] }); return api(); }
+        if (url.includes('api.telegram.org')) { st.tg.push({ method: url.split('/').pop(), ...JSON.parse(opts.body) }); return json({ ok: true, result: { message_id: 1 } }); }
+        if (url.includes('/bot_events?')) return json(null);                                     // R8 90-day clean-up
+        if (/\/rest\/v1\/(leads|lead_messages)\?/.test(url) && !st.lead) { st.rest.push(url); return json([]); }
+        if (st.more) return st.more(url, opts);
         throw new Error('unexpected fetch ' + url);
       };
       st.saved = () => st.upserts.filter(u => u.key === 'price_list').map(u => JSON.parse(u.value));
       return st;
     };
-    const HOUR = 3600e3;
-    const PREV = { synced_at: '2026-10-13T06:00:00.000Z', items: [{ kind: 'service', name: 'OLD', price: 1 }],
+    const PREV = { synced_at: '2026-12-02T06:00:00.000Z', items: [{ kind: 'service', name: 'OLD', price: 1 }],
                    counts: { services: 144, packages: 3, owner: 0 } };
 
-    // first sync: both tabs read in one call, saved to its own row, counts returned, nobody alerted
-    st = p2();
-    assert.deepEqual(await syncPriceSheet(NOW), { services: 7, packages: 3, owner: 2 });
-    assert.match(st.sheets[0], /ranges=Prices!A%3AF&ranges='Bot%20answers'!A%3AC/);
-    assert.deepEqual(st.saved(), [{ synced_at: '2026-10-14T06:00:00.000Z', items, counts: { services: 7, packages: 3, owner: 2 } }]);
-    assert.equal(st.upserts.some(u => u.key === 'chatbot_config'), false, 'chatbot_config is never written');
+    // no key → nothing fetched, nothing saved
+    let st = p9();
+    assert.equal(await syncPrices(NOW), null);
+    assert.equal(st.api.length + st.upserts.length, 0);
+    process.env.CLINIX_API_KEY = 'ck_test';
+    // first sync: one GET with the key, saved to price_list with the owner's prices, nobody alerted
+    st = p9();
+    assert.deepEqual(await syncPrices(NOW), { services: 6, packages: 2, owner: 1 });
+    assert.deepEqual(st.api, [{ url: 'https://clinix360.ai/.netlify/functions/bot-prices', method: 'GET', key: 'ck_test' }]);
+    assert.deepEqual(st.saved(), [{ synced_at: '2026-12-03T06:00:00.000Z', items, counts: { services: 6, packages: 2, owner: 1 } }]);
+    assert.equal(st.upserts.some(u => u.key !== 'price_list'), false, 'only price_list is written');
     assert.equal(st.tg.length + st.events.length, 0);
-    // no sheet set up → nothing read, nothing saved
-    st = p2({ cfg: { mode: 'shadow' } });
-    assert.equal(await syncPriceSheet(NOW), null);
-    assert.equal(st.sheets.length + st.upserts.length, 0);
 
-    // a failed read: the last list is kept, one error row for us (review §2, not the owner), and the error is thrown
-    st = p2({ prev: PREV, sheet: () => json({ error: { message: 'Requested entity was not found.' } }, 404) });
-    await assert.rejects(syncPriceSheet(NOW), /Google Sheets 404/);
-    assert.equal(st.tg.length, 0, 'not the owner’s Telegram any more');
+    // a refused key: the last list is kept, one error row for us, the error thrown
+    const REFUSED = () => json({ error: 'missing or invalid API key' }, 401);
+    st = p9({ prev: PREV, api: REFUSED });
+    await assert.rejects(syncPrices(NOW), /Clinix360 401: missing or invalid API key/);
+    assert.equal(st.tg.length, 0);
     assert.deepEqual(st.events.map(e => [e.level, e.kind]), [['error', 'price_sheet']]);
-    assert.match(st.events[0].message, /^Couldn't read the price sheet \(Google Sheets 404.*\)\. The bot keeps the prices from 13 Oct/);
-    assert.deepEqual(st.saved(), [{ ...PREV, error: 'Google Sheets 404: Requested entity was not found.', alerted_at: '2026-10-14T06:00:00.000Z' }]);
-    // still failing an hour later: no second row, nothing rewritten
+    assert.match(st.events[0].message, /^Couldn't fetch the prices from Clinix360 \(Clinix360 401: missing or invalid API key\)\. The bot keeps the prices from 2 Dec/);
+    assert.deepEqual(st.saved(), [{ ...PREV, error: 'Clinix360 401: missing or invalid API key', alerted_at: '2026-12-03T06:00:00.000Z' }]);
+    // still failing an hour later: no second row; a day later: one more
     const alerted = st.saved()[0];
-    st = p2({ prev: alerted, sheet: () => json({}, 404) });
-    await assert.rejects(syncPriceSheet(NOW + HOUR), /404/);
+    st = p9({ prev: alerted, api: REFUSED });
+    await assert.rejects(syncPrices(NOW + HOUR), /401/);
     assert.equal(st.events.length + st.upserts.length, 0, 'one row a day, not one an hour');
-    // a day later: one more row
-    st = p2({ prev: alerted, sheet: () => json({}, 404) });
-    await assert.rejects(syncPriceSheet(NOW + 25 * HOUR), /404/);
+    st = p9({ prev: alerted, api: REFUSED });
+    await assert.rejects(syncPrices(NOW + 25 * HOUR), /401/);
     assert.equal(st.events.length, 1);
-    // the first sync failing: there's no list to keep
-    st = p2({ sheet: () => json({}, 404) });
-    await assert.rejects(syncPriceSheet(NOW), /404/);
-    assert.match(st.events[0].message, /The bot has no sheet prices yet/);
-
-    // a missing header, an empty tab, or under half the services of last time: same guard
-    const bad = (rows) => () => json({ valueRanges: [{ values: rows }, { values: ANSWERS }] });
-    for (const [rows, why] of [[[PRICES[0], PRICES[1].map(c => c === 'Customer Price' ? 'Price' : c), ...PRICES.slice(2)], /header missing/],
-                               [PRICES.slice(0, 2), /no services found/],
-                               [PRICES, /only 7 services \(the last sync had 144\)/]]) {
-      st = p2({ prev: PREV, sheet: bad(rows) });
-      await assert.rejects(syncPriceSheet(NOW), why);
+    // the very first sync failing: there's no list to keep
+    st = p9({ api: REFUSED });
+    await assert.rejects(syncPrices(NOW), /401/);
+    assert.match(st.events[0].message, /The bot has no prices yet/);
+    // not JSON, a bad shape, no services, under half of last time: the same guard
+    for (const [api, why] of [[() => ({ ok: true, status: 200, json: async () => { throw new Error('bad'); } }), /sent no JSON/],
+                              [() => json({ services: 'x', packages: [] }), /no services in the response/],
+                              [() => json({ services: [], packages: [] }), /no services found/],
+                              [() => json(API), /only 6 services \(the last sync had 144\)/]]) {
+      st = p9({ prev: PREV, api });
+      await assert.rejects(syncPrices(NOW), why);
       assert.deepEqual(st.saved()[0].items, PREV.items, 'the last list is kept');
       assert.equal(st.events.length, 1);
     }
-    // a good sync after a failure: a clean row (no error, no alert stamp), so the next failure alerts at once
-    st = p2({ prev: { ...PREV, counts: { services: 10, packages: 3, owner: 0 }, error: 'x', alerted_at: new Date(NOW).toISOString() } });
-    assert.deepEqual(await syncPriceSheet(NOW + HOUR), { services: 7, packages: 3, owner: 2 });
+    // a good sync after a failure: a clean row, so the next failure alerts at once
+    st = p9({ prev: { ...PREV, counts: { services: 10, packages: 3, owner: 0 }, error: 'x', alerted_at: new Date(NOW).toISOString() } });
+    assert.deepEqual(await syncPrices(NOW + HOUR), { services: 6, packages: 2, owner: 1 });
     assert.deepEqual(Object.keys(st.saved()[0]), ['synced_at', 'items', 'counts']);
 
-    // ── S11c P4: bot-hourly syncs in any mode but off; the owner's /prices ──
+    // bot-hourly: synced in shadow (nothing else), not in off; live with a failing API still runs S6 + S2
     const { handler: hourly } = require('../bot-hourly');
-    const { handleOwnerUpdate } = require('./meta-service');
-    const SHEET_CFG = { price_sheet_id: 'SHEET_ID', price_name_fixes: FIXES };
-    // p2 plus the hourly run's table reads (no open questions, no chats)
-    const p4 = (o) => {
-      const s = p2(o), inner = global.fetch;
-      s.rest = [];
-      global.fetch = async (url, opts) => url.includes('/bot_events?') ? json(null)   // R8 90-day clean-up
-        : /\/rest\/v1\/(leads|lead_messages)\?/.test(url) ? (s.rest.push(url), json([])) : inner(url, opts);
-      return s;
-    };
-    // shadow: synced, and nothing else (no digest since review R7)
-    st = p4({ cfg: { ...SHEET_CFG, mode: 'shadow' } });
+    st = p9({ cfg: { mode: 'shadow' } });
     assert.equal((await hourly()).statusCode, 200);
-    assert.equal(st.sheets.length, 1);
-    assert.deepEqual(st.saved()[0].counts, { services: 7, packages: 3, owner: 2 });
+    assert.equal(st.api.length, 1);
     assert.equal(st.rest.length, 0);
-    // off: no sync, nothing else
-    st = p4({ cfg: { ...SHEET_CFG, mode: 'off' } });
+    st = p9({ cfg: { mode: 'off' } });
     await hourly();
-    assert.equal(st.sheets.length + st.upserts.length + st.rest.length, 0);
-    // live with a failing sheet: the S6 + S2 reads still run
-    st = p4({ cfg: { ...SHEET_CFG, mode: 'live' }, prev: PREV, sheet: () => json({}, 404) });
+    assert.equal(st.api.length + st.upserts.length + st.rest.length, 0);
+    st = p9({ cfg: { mode: 'live' }, prev: PREV, api: REFUSED });
     assert.equal((await hourly()).statusCode, 200);
-    assert.equal(st.sheets.length, 1);
     assert.ok(st.rest.some(u => u.includes('handoff_reason=eq.kb_miss')), 'S6 owner timers checked');
     assert.ok(st.rest.some(u => u.includes('lead_messages?created_at=gt.')), 'S2 quiet chats checked');
 
-    // /prices from the bound owner (chat 42): sync, then the counts
+    // /prices from the bound owner (chat 42)
     const prices = (text, chat = 42) => handleOwnerUpdate({ message: { message_id: 50, text, chat: { id: chat } } });
-    st = p2();
+    st = p9();
     await prices('/prices');
-    assert.equal(st.sheets.length, 1);
-    assert.deepEqual(st.tg, [{ chat_id: 42, text: 'Prices refreshed: 7 services, 3 packages, 2 from Bot answers' }]);
-    st = p2();
+    assert.deepEqual(st.tg.map(t => t.text), ['Prices refreshed: 6 services, 2 packages, 1 added by you']);
+    st = p9();
     await prices('/prices@DSkinBot');
     assert.equal(st.tg.length, 1, 'the menu form of the command works too');
-    // a failed read: the reason, and the last list stays (alerted already today, so no second message)
-    st = p2({ prev: { ...PREV, alerted_at: new Date().toISOString() }, sheet: () => json({ error: { message: 'Requested entity was not found.' } }, 404) });
+    st = p9({ prev: { ...PREV, alerted_at: new Date().toISOString() }, api: REFUSED });
     await prices('/prices');
-    assert.deepEqual(st.tg.map(t => t.text), ["Couldn't read the price sheet (Google Sheets 404: Requested entity was not found.). The bot keeps the last prices."]);
-    assert.equal(st.saved().length, 0);
-    // another chat → ignored, nothing read
-    st = p2();
+    assert.deepEqual(st.tg.map(t => t.text), ["Couldn't fetch the prices from Clinix360 (Clinix360 401: missing or invalid API key). The bot keeps the last prices."]);
+    st = p9();
     await prices('/prices', 666);
-    assert.equal(st.sheets.length + st.tg.length, 0);
+    assert.equal(st.api.length + st.tg.length, 0, 'another chat is ignored');
 
-    // ── S11c P5: the owner's price → a 'Bot answers' row + [Don't save]; firstPriceIn ₹100–₹99,999 ──
-    const { firstPriceIn } = require('./meta-service');
+    // ── the owner's price → owner_prices (never to Clinix360) + [Don't save]; firstPriceIn ₹100–₹99,999 ──
     for (const ok of ['₹100', 'haircut 375', '90,000 for the peel', '8k']) assert.ok(firstPriceIn(ok), ok);
     for (const no of ['99', 'call 9876543210', '98765 43210', '1,00,000']) assert.equal(firstPriceIn(no), null, no);
-
     process.env.GEMINI_API_KEY = 'gk';
     process.env.META_ACCESS_TOKEN = 'ig_token';
-    const SYNCED = { synced_at: '2026-10-13T06:00:00.000Z', items: [{ kind: 'service', name: 'HYDRA FACIAL 1s', price: 3000 }, { kind: 'service', name: 'NEW SERVICE', price: null }],
-                     counts: { services: 7, packages: 3, owner: 0 } };
+    const SYNCED = { synced_at: '2026-12-03T05:00:00.000Z', items: [{ kind: 'service', name: 'HYDRA FACIAL P/S', price: 4400 }, { kind: 'service', name: 'NEW', price: null }],
+                     counts: { services: 2, packages: 0, owner: 0 } };
     const AKAR = { text: 'Akar skin booster is ₹6,000 per session 😊', item: 'AKAR SKIN BOOSTER 1 SESSION', price: 6000 };
-    // `answers` is the Bot answers tab: appends land there, clears empty a row, syncs read it
-    const p5 = ({ gemini = AKAR, appendFails = false, cfg = SHEET_CFG, service,
-                  question = 'akar skin booster price? call me 98765 43210' } = {}) => {
-      const s = { pl: SYNCED, answers: [['Date', 'Item', 'Customer Price', 'Customer asked']], writes: [], clears: [], tg: [], sends: [], upserts: [],
-        lead: { id: 'L1', customer_name: 'Priya Sharma', branch_id: 'B1', source: 'instagram', instagram_user_id: 'IGSID_9', bot_active: false,
-                bot_state: { qualification: { service }, handoff_reason: 'kb_miss', handoff_at: new Date(Date.now() - HOUR).toISOString(),
-                             kb_miss_question: question, owner_alert_msg_id: 701 } } };
-      global.fetch = async (url, opts = {}) => {
-        url = String(url);
+    const p5 = ({ gemini = AKAR, service, owner = { items: [] }, upsertFails = false,
+                  question = 'akar skin booster price? call me 98765 43210', kb_saved } = {}) => {
+      const s = p9({ prev: SYNCED, owner, upsertFails });
+      s.sends = [];
+      s.lead = { id: 'L1', customer_name: 'Priya Sharma', branch_id: 'B1', source: 'instagram', instagram_user_id: 'IGSID_9', bot_active: false,
+                 bot_state: { qualification: { service }, handoff_reason: 'kb_miss', handoff_at: new Date(Date.now() - HOUR).toISOString(),
+                              kb_miss_question: question, owner_alert_msg_id: 701, ...(kb_saved && { kb_saved }) } };
+      s.more = async (url, opts = {}) => {
         const m = opts.method || 'GET';
-        if (url.includes('/rest/v1/settings?key=eq.')) {
-          const v = { chatbot_config: { mode: 'live', model: 'm', kb: { entries: [] }, ...cfg }, price_list: s.pl,
-                      telegram_owner: { chat_id: 42 } }[url.split('key=eq.')[1].split('&')[0]];
-          return json(v ? [{ value: JSON.stringify(v) }] : []);
-        }
-        if (url === 'http://supabase.test/rest/v1/settings' && m === 'POST') {
-          const b = JSON.parse(opts.body);
-          s.upserts.push(b);
-          if (b.key === 'price_list') s.pl = JSON.parse(b.value);
-          return json(null, 201);
-        }
-        if (url.startsWith('http://supabase.test/rest/v1/secrets?key=eq.google')) return json([{ value: { client_email: SA, private_key: privateKey } }]);
-        if (url === 'https://oauth2.googleapis.com/token') return json({ access_token: 'GTOKEN' });
-        if (url.startsWith('https://sheets.googleapis.com/')) {
-          if (m !== 'GET') s.writes.push(decodeURIComponent(url));
-          if (url.includes(':append')) {
-            if (appendFails) return json({ error: { message: 'The caller does not have permission' } }, 403);
-            s.answers.push(JSON.parse(opts.body).values[0]);
-            return json({ updates: { updatedRange: `'Bot answers'!A${s.answers.length}:D${s.answers.length}` } });
-          }
-          const n = +(/answers'!A(\d+)/.exec(decodeURIComponent(url)) || [])[1];
-          if (url.includes(':clear')) { s.answers[n - 1] = []; s.clears.push(n); return json({}); }
-          if (url.includes('ranges=Prices')) return json({ valueRanges: [{ values: PRICES }, { values: s.answers }] });
-          return json({ valueRanges: [s.answers[n - 1]?.length ? { values: [s.answers[n - 1]] } : {}] });   // one Bot answers row
-        }
         if (url.includes('or=(bot_state->>owner_alert_msg_id.eq.')) return json(url.includes('eq.701,') ? [s.lead] : []);
         if (url.includes('/leads?id=eq.') && m === 'PATCH') { Object.assign(s.lead, JSON.parse(opts.body)); return json([]); }
         if (url.includes('/leads?id=eq.') || url.includes('/leads?id=in.(')) return json([s.lead]);
-        if (url.includes('lead_messages?lead_id=')) return json([{ lead_id: 'L1', direction: 'incoming', message: 'hydra facial price',
+        if (url.includes('lead_messages?lead_id=')) return json([{ lead_id: 'L1', direction: 'incoming', message: 'akar price',
                                                                     created_at: new Date(Date.now() - 2 * HOUR).toISOString() }]);
         if (url.includes('/lead_messages') && m === 'POST') return json([{ id: 'o1' }]);
         if (url.includes('generativelanguage.googleapis.com'))
           return gemini === 'error' ? json({ error: { message: 'overloaded' } }, 503)
                                     : json({ candidates: [{ content: { parts: [{ text: JSON.stringify(gemini) }] } }] });
         if (url.includes('graph.instagram.com')) { s.sends.push(JSON.parse(opts.body)); return json({ message_id: 'm1' }); }
-        if (url.includes('api.telegram.org')) { s.tg.push({ method: url.split('/').pop(), ...JSON.parse(opts.body) }); return json({ ok: true, result: { message_id: 1 } }); }
         throw new Error('unexpected fetch ' + url);
       };
       return s;
     };
-    const answerP5 = (text, to = 701) => handleOwnerUpdate({ message: { message_id: 60, text, chat: { id: 42 }, reply_to_message: { message_id: to } } });
-    const tapP5 = (data = 'nosave:L1') => handleOwnerUpdate({ callback_query: { id: 'cq', data, message: { message_id: 61, chat: { id: 42 }, text: 'x' } } });
-    const ownerItems = () => s5.pl.items.filter(i => i.kind === 'owner').map(i => [i.name, i.price]);
-    const noPricesWrite = () => s5.writes.forEach(u => assert.ok(u.includes("'Bot answers'!") && !u.includes('Prices'), u));
+    const answer = (text, to = 701) => handleOwnerUpdate({ message: { message_id: 60, text, chat: { id: 42 }, reply_to_message: { message_id: to } } });
+    const tap = () => handleOwnerUpdate({ callback_query: { id: 'cq', data: 'nosave:L1', message: { message_id: 61, chat: { id: 42 }, text: 'x' } } });
+    const listOwner = (s) => s.rows.price_list.items.filter(i => i.kind === 'owner').map(i => [i.name, i.price]);
 
-    // a price → sent to the customer, one IST-dated row (no phone digits), re-synced, owner told with [Don't save]
+    // a price → sent to the customer, saved in owner_prices (no phone digits) and the current list, owner told with [Don't save]
     let s5 = p5();
-    await answerP5('6000 per session');
+    await answer('6000 per session');
     assert.equal(s5.sends[0].message.text, AKAR.text);
-    const [date, ...rest] = s5.answers[1];
-    assert.ok(Math.abs(Date.parse(date.replace(' ', 'T') + 'Z') - (Date.now() + 5.5 * HOUR)) < 2 * 60e3, `IST date: ${date}`);
-    assert.match(date, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
-    assert.deepEqual(rest, ['AKAR SKIN BOOSTER 1 SESSION', 6000, 'akar skin booster price? call me']);
-    assert.deepEqual(s5.writes, ["https://sheets.googleapis.com/v4/spreadsheets/SHEET_ID/values/'Bot answers'!A:D:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"]);
-    assert.deepEqual(ownerItems(), [['AKAR SKIN BOOSTER 1 SESSION', 6000]], 're-synced: the next customer gets it');
-    assert.deepEqual(s5.lead.bot_state.kb_saved, { sheet_id: 'SHEET_ID', sheet_range: "'Bot answers'!A2:D2", item: 'AKAR SKIN BOOSTER 1 SESSION' });
-    assert.equal(s5.lead.bot_active, true);
+    const [saved] = s5.rows.owner_prices.items;
+    assert.deepEqual({ ...saved, added_at: 'T' }, { name: 'AKAR SKIN BOOSTER 1 SESSION', price: 6000, question: 'akar skin booster price? call me', added_at: 'T' });
+    assert.deepEqual(listOwner(s5), [['AKAR SKIN BOOSTER 1 SESSION', 6000]], 'the next customer gets it at once');
+    assert.deepEqual(s5.lead.bot_state.kb_saved, { owner_price: 'AKAR SKIN BOOSTER 1 SESSION', added_at: saved.added_at });
+    assert.equal(s5.api.length, 0, 'nothing goes to Clinix360');
     assert.equal(s5.upserts.some(u => u.key === 'chatbot_config'), false, 'the KB is untouched');
-    assert.equal(s5.tg.at(-1).text, `Sent to Priya Sharma:\n"${AKAR.text}"\n\nAdded to the price sheet: AKAR SKIN BOOSTER 1 SESSION → ₹6000`);
+    assert.equal(s5.tg.at(-1).text, `Sent to Priya Sharma:\n"${AKAR.text}"\n\nSaved: AKAR SKIN BOOSTER 1 SESSION → ₹6000. The bot quotes it to everyone from now on.`);
     assert.deepEqual(s5.tg.at(-1).reply_markup.inline_keyboard, [[{ text: 'Don’t save', callback_data: 'nosave:L1' }]]);
-    // [Don't save] → exactly that row cleared, re-synced; a second tap has nothing to undo
+    // the next sync keeps it (owner_prices joins the API list)
+    assert.deepEqual(parsePrices(API, s5.rows.owner_prices.items).filter(i => i.kind === 'owner').map(i => i.name), ['AKAR SKIN BOOSTER 1 SESSION']);
+    // [Don't save] → gone from both; a second tap has nothing to undo
     s5.tg = [];
-    await tapP5();
-    assert.deepEqual(s5.clears, [2]);
-    assert.deepEqual(ownerItems(), []);
+    await tap();
+    assert.deepEqual(s5.rows.owner_prices.items, []);
+    assert.deepEqual(listOwner(s5), []);
     assert.deepEqual(s5.tg.map(t => t.text), ['Not saved', 'x\nUndone: not saved for other customers.']);
     s5.tg = [];
-    await tapP5();
-    assert.deepEqual(s5.clears, [2]);
-    assert.equal(s5.tg[1].text, 'x\nNothing to undo (that row in the price sheet has changed).');
-    noPricesWrite();
-    // the row changed in the sheet since (moved, tidied) → never cleared
-    s5 = p5();
-    await answerP5('6000 per session');
-    s5.answers[1][1] = 'GOLD FACIAL';
-    await tapP5();
-    assert.deepEqual(s5.clears, []);
-    assert.equal(s5.answers[1][1], 'GOLD FACIAL');
-
-    // the model failed or named a price the owner didn't write → the thread's sheet name, else the question; firstPriceIn's price
+    await tap();
+    assert.equal(s5.tg[1].text, 'x\nNothing to undo (a newer answer replaced it).');
+    // a newer answer for the same item replaced it → the old button undoes nothing
+    s5 = p5({ owner: { items: [{ name: 'AKAR SKIN BOOSTER 1 SESSION', price: 6500, added_at: '2026-12-03T09:00:00.000Z' }] },
+              kb_saved: { owner_price: 'AKAR SKIN BOOSTER 1 SESSION', added_at: '2026-12-02T09:00:00.000Z' } });
+    await tap();
+    assert.equal(s5.rows.owner_prices.items[0].price, 6500);
+    // a record from the old price sheet: nothing to undo, said why
+    s5 = p5({ kb_saved: { sheet_id: 'S', sheet_range: "'Bot answers'!A2:D2", item: 'X' } });
+    await tap();
+    assert.equal(s5.tg[1].text, 'x\nNothing to undo (it was saved in the old price sheet, which the bot no longer reads).');
+    // the model failed or named a price the owner didn't write → the thread's list name, else the question
     for (const [gemini, service, item] of [['error', undefined, 'akar skin booster price? call me'],
                                            [{ ...AKAR, price: 18000 }, undefined, 'akar skin booster price? call me'],
-                                           ['error', 'NEW SERVICE', 'NEW SERVICE']]) {
+                                           ['error', 'NEW', 'NEW']]) {
       s5 = p5({ gemini, service });
-      await answerP5('6000 per session');
-      assert.deepEqual(s5.answers[1].slice(1, 3), [item, 6000], JSON.stringify(gemini));
+      await answer('6000 per session');
+      assert.deepEqual([s5.rows.owner_prices.items[0].name, s5.rows.owner_prices.items[0].price], [item, 6000], JSON.stringify(gemini));
     }
-
-    // a failed append → the item joins price_list until the next sync, ⚠️, no button
-    s5 = p5({ appendFails: true });
-    await answerP5('6000 per session');
-    assert.deepEqual(ownerItems(), [['AKAR SKIN BOOSTER 1 SESSION', 6000]]);
-    assert.match(s5.tg.at(-1).text, /\n\nCouldn't add it to the price sheet \(Google Sheets 403 .*\)\. The bot uses it until the next refresh\.$/);
+    // a failed save → said, no button
+    s5 = p5({ upsertFails: true });
+    await answer('6000 per session');
+    assert.match(s5.tg.at(-1).text, /\n\nNot saved for other customers \(.*503.*\)\.$/);
     assert.equal(s5.tg.at(-1).reply_markup, undefined);
     assert.equal(s5.lead.bot_state.kb_saved, null);
-    noPricesWrite();
-
-    // no price in the answer → the KB's learned FAQ, as before; no sheet write
+    // no price in the answer → the KB's learned FAQ, as before
     s5 = p5({ gemini: { text: 'We don’t do that treatment, sorry!' } });
-    await answerP5('We don’t do that treatment');
-    assert.equal(s5.writes.length, 0);
+    await answer('We don’t do that treatment');
+    assert.equal(s5.upserts.some(u => u.key === 'owner_prices'), false);
     assert.equal(JSON.parse(s5.upserts.find(u => u.key === 'chatbot_config').value).kb.entries[0].type, 'faq');
-    delete process.env.GEMINI_API_KEY;
-    delete process.env.META_ACCESS_TOKEN;
 
-    for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'TELEGRAM_BOT_TOKEN']) delete process.env[k];
+    for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'TELEGRAM_BOT_TOKEN', 'CLINIX_API_KEY', 'GEMINI_API_KEY', 'META_ACCESS_TOKEN']) delete process.env[k];
   }
 
   // ── Review R9: the console's Bot review puts each shadow draft under the customer

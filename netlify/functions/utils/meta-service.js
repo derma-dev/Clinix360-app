@@ -278,7 +278,7 @@ function secretsApi(query, opts = {}) {
 }
 
 // A secrets row's value or null: 'instagram' = { token, ig_user_id, username,
-// refreshed_at, expires_at }, 'google' = the service account's JSON key (S11c).
+// refreshed_at, expires_at }.
 async function readSecret(key) {
   const res = await secretsApi(`?key=eq.${enc(key)}&select=value&limit=1`);
   if (!res) return null;
@@ -382,112 +382,60 @@ async function logEvent(level, kind, message, { lead_id = null, details = null }
   }
 }
 
-// ── S11c price sheet: Google Sheets as the service account ────
-// secrets.google holds the JSON key. Each call signs a JWT (RS256) and swaps it
-// for a 1-hour access token. No library, no token cache.
-// ponytail: one token per sheet call; cache it in secrets if runs get frequent.
-// Writes go only to the 'Bot answers' tab: the client's Prices tab is read-only (Q36).
-const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets/';
-const ANSWERS_TAB = "'Bot answers'!";
-const b64url = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+// ── S11c P9: prices from Clinix360 (asked 2026-12-03; the Google Sheet before) ────
+// GET bot-prices with X-API-Key (env CLINIX_API_KEY) → { updated_at, currency, services:
+// [{ name, price_incl_gst }], packages: [{ name, price_incl_gst, includes }] }. Read only:
+// nothing goes back to Clinix360. The owner's Telegram prices are ours alone: the
+// settings row owner_prices, added to the list on every sync.
+const CLINIX_PRICES_URL = 'https://clinix360.ai/.netlify/functions/bot-prices';
 
-async function googleToken(now = Date.now()) {
-  const sa = await readSecret('google');
-  if (!sa?.client_email || !sa?.private_key) throw new Error('No Google key: secrets.google is missing (P0 SQL)');
-  const iat = Math.floor(now / 1000);
-  const unsigned = b64url({ alg: 'RS256', typ: 'JWT' }) + '.' + b64url({ iss: sa.client_email,
-    scope: 'https://www.googleapis.com/auth/spreadsheets', aud: GOOGLE_TOKEN_URL, iat, exp: iat + 3600 });
-  const jwt = unsigned + '.' + crypto.createSign('RSA-SHA256').update(unsigned).sign(sa.private_key, 'base64url');
-  const res = await fetch(GOOGLE_TOKEN_URL, { method: 'POST',
-    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }) });
-  const d = await res.json().catch(() => ({}));
-  if (!res.ok || !d.access_token) throw new Error(`Google token failed: ${res.status} ${d.error_description || d.error || ''}`.trim());
-  return { token: d.access_token, email: sa.client_email };
-}
-
-// path is after /spreadsheets/{id}. A 429/5xx is retried once (Google's advice).
-// A write (any non-GET) outside 'Bot answers' throws before anything is fetched.
-async function sheetsApi(id, path, opts = {}, retryMs = 1000 + Math.random() * 1000) {
-  if (opts.method && opts.method !== 'GET' && !decodeURIComponent(path).startsWith(`/values/${ANSWERS_TAB}`))
-    throw new Error(`Refused: we only write to the Bot answers tab (${decodeURIComponent(path)})`);
-  const { token, email } = await googleToken();
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(SHEETS_API + enc(id) + path, { ...opts,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
-    if ((res.status === 429 || res.status >= 500) && attempt === 0) { await new Promise(r => setTimeout(r, retryMs)); continue; }
-    const d = await res.json().catch(() => ({}));
-    if (res.status === 403) throw new Error(`Google Sheets 403 (${d.error?.message || 'forbidden'}). Is the sheet shared with ${email}?`);
-    if (!res.ok) throw new Error(`Google Sheets ${res.status}: ${d.error?.message || ''}`.trim());
-    return d;
-  }
-}
-
-// One array of rows per range. Numbers come back as numbers (no ₹ or commas).
-async function readSheet(id, ranges) {
-  const d = await sheetsApi(id, `/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&ranges=${ranges.map(enc).join('&ranges=')}`);
-  return (d.valueRanges || []).map(v => v.values || []);
-}
-
-// Returns the range written, e.g. 'Bot answers'!A5:D5 (the undo clears exactly that).
-async function appendAnswerRow(id, row) {
-  const d = await sheetsApi(id, `/values/${enc(ANSWERS_TAB + 'A:D')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
-                            { method: 'POST', body: JSON.stringify({ values: [row] }) });
-  return d.updates?.updatedRange;
-}
-
-const clearAnswerRow = (id, range) => sheetsApi(id, `/values/${enc(range)}:clear`, { method: 'POST', body: '{}' });
-
-// A sheet cell → whole rupees. A blank or non-number → null; 0 stays 0.
-function sheetPrice(v) {
+// A price → whole rupees (the API has ₹100,300.1). A blank or non-number → null; 0 stays 0.
+function rupees(v) {
   if (typeof v === 'number') return Math.round(v);
   const s = String(v ?? '').replace(/[₹,\s]/g, '');
   return s && Number.isFinite(+s) ? Math.round(+s) : null;
 }
 
-// Prices rows + 'Bot answers' rows → [{ kind: 'service'|'package'|'owner', name, price }].
-// Columns are found by header text: the 1st Name/Customer Price pair is Services,
-// the 2nd is Packages. Only those columns are read: Service Number never is.
-// Spelling fixes are ours (Q45). CONSULTATION* is skipped until Q41 is answered.
-function parsePriceSheet(pricesRows, answerRows, fixes = {}) {
-  const cell = (v) => String(v ?? '').trim();
+// The API's lists + the owner's prices → [{ kind: 'service'|'package'|'owner', name, price }].
+// Names: spaces folded (the API has non-breaking ones), our spelling fixes applied.
+// Consultation is never quoted: the bot says it's free (asked 2026-12-03).
+function parsePrices(api, ownerItems = [], fixes = {}) {
   const fix = (n) => Object.entries(fixes || {}).reduce((s, [bad, good]) => s.replaceAll(bad, good), n);
-  const h = pricesRows.findIndex(r => r.some(c => cell(c) === 'Name') && r.some(c => cell(c) === 'Customer Price'));
-  const pairs = [];
-  let open = -1;                 // a Name column waiting for its Customer Price
-  (pricesRows[h] || []).forEach((c, i) => {
-    if (cell(c) === 'Name') open = i;
-    else if (cell(c) === 'Customer Price' && open >= 0) { pairs.push([open, i]); open = -1; }
-  });
-  if (pairs.length < 2) throw new Error('header missing: need Name + Customer Price for Services and Packages');
+  const clean = (n) => fix(String(n ?? '').replace(/\s+/g, ' ').trim());
   const items = [];
-  for (const row of pricesRows.slice(h + 1))
-    for (const [kind, [n, p]] of [['service', pairs[0]], ['package', pairs[1]]]) {
-      const name = fix(cell(row[n]));
-      if (name && !/^CONSULTATION/i.test(name)) items.push({ kind, name, price: sheetPrice(row[p]) });
+  for (const [kind, list] of [['service', api?.services], ['package', api?.packages]]) {
+    if (!Array.isArray(list)) throw new Error(`no ${kind}s in the response`);
+    for (const it of list) {
+      const name = clean(it?.name);
+      if (name && !/^CONSULTATION/i.test(name)) items.push({ kind, name, price: rupees(it.price_incl_gst) });
     }
-  const a = answerRows.findIndex(r => cell(r[1]) === 'Item');
-  for (const row of answerRows.slice(a + 1)) {
-    const name = fix(cell(row[1]));
-    if (name) items.push({ kind: 'owner', name, price: sheetPrice(row[2]) });
   }
+  for (const o of ownerItems || []) if (o?.name) items.push({ kind: 'owner', name: o.name, price: rupees(o.price) });
   return items;
 }
 
-// Sheet → settings.price_list { synced_at, items, counts } (its own row, so a
-// console Settings save can't put old prices back). Returns counts, or null when
-// no sheet is set up. A bad read, a missing header, no services or fewer than half
-// of last time keeps the last list, logs a bot_events row (once a day while it lasts:
-// the alerted_at stamp), saves the error on the row and throws. The owner hears of it
-// only through /prices.
+async function fetchClinixPrices() {
+  const res = await fetch(CLINIX_PRICES_URL, { headers: { 'X-API-Key': process.env.CLINIX_API_KEY },
+                                               signal: AbortSignal.timeout(20000) });
+  const d = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(`Clinix360 ${res.status}${d?.error ? ': ' + d.error : ''}`);
+  if (!d) throw new Error('Clinix360 sent no JSON');
+  return d;
+}
+
+// Clinix360 → settings.price_list { synced_at, items, counts } (its own row, so a console
+// Settings save can't put old prices back). Returns counts, or null when CLINIX_API_KEY isn't
+// set. A failed call, a bad response, no services or fewer than half of last time keeps the
+// last list, logs a bot_events row (once a day while it lasts: the alerted_at stamp), saves
+// the error on the row and throws. The owner hears of it only through /prices.
 const DAY_MS = 86400e3;
-async function syncPriceSheet(now = Date.now()) {
-  const [cfg, prev] = await Promise.all([getSettingJson('chatbot_config'), getSettingJson('price_list')]);
-  if (!cfg?.price_sheet_id) return null;
+async function syncPrices(now = Date.now()) {
+  if (!process.env.CLINIX_API_KEY) return null;
+  const [cfg, prev, owner] = await Promise.all([getSettingJson('chatbot_config'), getSettingJson('price_list'),
+                                               getSettingJson('owner_prices')]);
   const db = createSupabaseClient();
   try {
-    const [prices = [], answers = []] = await readSheet(cfg.price_sheet_id, ['Prices!A:F', `${ANSWERS_TAB}A:C`]);
-    const items = parsePriceSheet(prices, answers, cfg.price_name_fixes);
+    const items = parsePrices(await fetchClinixPrices(), owner?.items, cfg?.price_name_fixes);
     const counts = { services: 0, packages: 0, owner: 0 };
     for (const it of items) counts[it.kind === 'service' ? 'services' : it.kind === 'package' ? 'packages' : 'owner']++;
     if (!counts.services) throw new Error('no services found');
@@ -496,10 +444,10 @@ async function syncPriceSheet(now = Date.now()) {
     await db.upsertSetting('price_list', JSON.stringify({ synced_at: isoAt(now), items, counts }));
     return counts;
   } catch (e) {
-    console.error('[meta-service] price sheet sync failed, last list kept:', e.message);
+    console.error('[meta-service] price sync failed, last list kept:', e.message);
     if (!(now - Date.parse(prev?.alerted_at) < DAY_MS)) {
-      await logEvent('error', 'price_sheet', `Couldn't read the price sheet (${e.message}). ` +
-        (prev?.items ? `The bot keeps the prices from ${istStamp(prev.synced_at)}.` : 'The bot has no sheet prices yet.'));
+      await logEvent('error', 'price_sheet', `Couldn't fetch the prices from Clinix360 (${e.message}). ` +
+        (prev?.items ? `The bot keeps the prices from ${istStamp(prev.synced_at)}.` : 'The bot has no prices yet.'));
       try { await db.upsertSetting('price_list', JSON.stringify({ ...prev, error: e.message, alerted_at: isoAt(now) })); }
       catch (e2) { console.error('[meta-service] price_list alert stamp not saved:', e2.message); }
     }
@@ -2599,19 +2547,19 @@ async function relayOwnerAnswer(msg) {
     out.push(`Not sent: ${name}’s last message is over 24 h old, and Instagram lets the bot reply only within 24 h.`);
   }
 
-  // Q30: saved for everyone, even when the window had closed. S11c P5: with a
-  // price sheet, a price goes to its 'Bot answers' tab. The model's item/price
-  // count only when that price is in the owner's words; else the thread's sheet
-  // name (or the question) and the first price. No price → the KB, as before.
+  // Q30: saved for everyone, even when the window had closed. With Clinix360 prices
+  // (P9), a price goes to our owner_prices row. The model's item/price count only
+  // when that price is in the owner's words; else the thread's list name (or the
+  // question) and the first price. No price → the KB, as before.
   // An unread config is never written back: a partial row would wipe the bot's settings.
   let undo = null;
   const named = pricesIn(answer).includes(r.price);
-  const price = cfg?.price_sheet_id && (named ? r.price : firstPriceIn(answer));
+  const price = !!process.env.CLINIX_API_KEY && (named ? r.price : firstPriceIn(answer));
   if (price) {
     const q = bs.kb_miss_question;
     const item = (named && r.item) || learnedService(priceNames(cfg.kb, await getSettingJson('price_list')), q, bs.qualification?.service)
       || clip(noPhones(q), 60);
-    const added = await addOwnerPrice(cfg.price_sheet_id, item, price, q);
+    const added = await addOwnerPrice(item, price, q);
     undo = added.saved;
     out.push(added.note);
   } else try {
@@ -2637,56 +2585,56 @@ async function relayOwnerAnswer(msg) {
     ? { reply_markup: { inline_keyboard: [[{ text: 'Don’t save', callback_data: `nosave:${lead.id}` }]] } } : {});
 }
 
-// S11c P5: an owner's price → a 'Bot answers' row, then a re-sync so the next
-// customer gets it at once. The sheet is shared with clinic staff: the question
-// goes in clipped, without phone-like digits. A failed append → the item joins
-// price_list until the next sync (only when a list exists: a lone item would
-// switch the prompt to an empty sheet). Returns { saved: [Don't save] record | null, note }.
-async function addOwnerPrice(sheetId, item, price, question) {
-  const row = [isoAt(Date.now() + 5.5 * 3600e3).slice(0, 16).replace('T', ' '), item, price, clip(noPhones(question), 200)];
+// P9: an owner's price → our settings row owner_prices (nothing goes to Clinix360), and
+// into the current price_list so the next customer gets it at once (every sync adds the
+// owner_prices again). Only when a list exists: a lone item would make an empty list.
+// The question is kept clipped, without phone-like digits. Returns { saved: [Don't save]
+// record | null, note }.
+async function addOwnerPrice(item, price, question) {
   try {
-    const range = await appendAnswerRow(sheetId, row);
-    await syncPriceSheet().catch(e => console.error('[meta-service] re-sync after the Bot answers row failed:', e.message));
-    return { saved: { sheet_id: sheetId, sheet_range: range, item }, note: `Added to the price sheet: ${item} → ₹${price}` };
+    const db = createSupabaseClient();
+    const own = (await getSettingJson('owner_prices'))?.items || [];
+    const entry = { name: item, price, question: clip(noPhones(question), 200), added_at: new Date().toISOString() };
+    await db.upsertSetting('owner_prices', JSON.stringify({ items: [...own.filter(o => o.name !== item), entry] }));
+    const pl = await getSettingJson('price_list');
+    if (pl?.items) await db.upsertSetting('price_list', JSON.stringify({ ...pl,
+      items: [...pl.items.filter(i => !(i.kind === 'owner' && i.name === item)), { kind: 'owner', name: item, price }] }));
+    return { saved: { owner_price: item, added_at: entry.added_at },
+             note: `Saved: ${item} → ₹${price}. The bot quotes it to everyone from now on.` };
   } catch (e) {
-    console.error('[meta-service] Bot answers append failed:', e.message);
-    let kept = false;
-    try {
-      const pl = await getSettingJson('price_list');
-      if (pl?.items) {
-        await createSupabaseClient().upsertSetting('price_list',
-          JSON.stringify({ ...pl, items: [...pl.items, { kind: 'owner', name: item, price }] }));
-        kept = true;
-      }
-    } catch (e2) { console.error('[meta-service] price_list fallback failed:', e2.message); }
-    return { saved: null, note: `Couldn't add it to the price sheet (${e.message}). ` +
-      (kept ? 'The bot uses it until the next refresh.' : 'Not saved for other customers.') };
+    console.error('[meta-service] owner price not saved:', e.message);
+    return { saved: null, note: `Not saved for other customers (${e.message}).` };
   }
 }
 
-// [Don't save] on a sheet row: clear exactly that range while it still holds that
-// item (the client may have moved or tidied rows since), then re-sync.
-async function clearOwnerPrice({ sheet_id, sheet_range, item }) {
-  const [[row = []] = []] = await readSheet(sheet_id, [sheet_range]);
-  if (String(row[1] ?? '').trim() !== item) return false;
-  await clearAnswerRow(sheet_id, sheet_range);
-  await syncPriceSheet().catch(e => console.error('[meta-service] re-sync after [Don’t save] failed:', e.message));
+// [Don't save]: remove that price while it's still the one this answer saved (a newer
+// answer for the same item replaces it), from owner_prices and the current list.
+async function clearOwnerPrice({ owner_price, added_at }) {
+  const db = createSupabaseClient();
+  const own = (await getSettingJson('owner_prices'))?.items || [];
+  if (!own.some(o => o.name === owner_price && o.added_at === added_at)) return false;
+  await db.upsertSetting('owner_prices', JSON.stringify({ items: own.filter(o => o.name !== owner_price) }));
+  const pl = await getSettingJson('price_list');
+  if (pl?.items) await db.upsertSetting('price_list', JSON.stringify({ ...pl,
+    items: pl.items.filter(i => !(i.kind === 'owner' && i.name === owner_price)) }));
   return true;
 }
 
-// nosave:<lead id> (S4): the undo record is on the lead. A sheet_range record
-// (S11c P5) clears its 'Bot answers' row; an older one undoes the KB save.
+// nosave:<lead id> (S4): the undo record is on the lead. An owner_price record (P9)
+// removes that price; a sheet_range one (the old price sheet, no longer read) has
+// nothing to undo; an older one undoes the KB save.
 async function undoOwnerKbSave(cq) {
   const db    = createSupabaseClient();
   const saved = (await db.getLeadById(cq.data.slice('nosave:'.length)))?.bot_state?.kb_saved;
   let done;
-  if (saved?.sheet_range) done = await clearOwnerPrice(saved);
+  if (saved?.owner_price) done = await clearOwnerPrice(saved);
+  else if (saved?.sheet_range) done = false;
   else {
     const cfg = saved && await getSettingJson('chatbot_config');
     done = !!cfg && undoLearnedKbEntry(cfg.kb, saved);
     if (done) await db.upsertSetting('chatbot_config', JSON.stringify(cfg));
   }
-  const why = saved?.sheet_range ? 'that row in the price sheet has changed' : 'a newer answer replaced it';
+  const why = saved?.sheet_range ? 'it was saved in the old price sheet, which the bot no longer reads' : 'a newer answer replaced it';
   await telegramApi('answerCallbackQuery', { callback_query_id: cq.id, text: done ? 'Not saved' : 'Nothing to undo' });
   // An edit without reply_markup also drops the button.
   await telegramApi('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id,
@@ -2717,16 +2665,16 @@ async function handleOwnerUpdate(update) {
   }
 }
 
-// /prices (S11c P4) → sync now and say what was read. A failed read keeps the
-// last list (syncPriceSheet), and the reason goes back to the owner.
+// /prices (S11c P4) → sync now and say what was read. A failed fetch keeps the
+// last list (syncPrices), and the reason goes back to the owner.
 async function refreshPrices(chatId) {
   let text;
   try {
-    const c = await syncPriceSheet();
-    text = c ? `Prices refreshed: ${c.services} services, ${c.packages} packages, ${c.owner} from Bot answers`
-             : 'No price sheet is set up yet.';
+    const c = await syncPrices();
+    text = c ? `Prices refreshed: ${c.services} services, ${c.packages} packages, ${c.owner} added by you`
+             : 'No price source is set up yet.';
   } catch (e) {
-    text = `Couldn't read the price sheet (${e.message}). The bot keeps the last prices.`;
+    text = `Couldn't fetch the prices from Clinix360 (${e.message}). The bot keeps the last prices.`;
   }
   await sendTelegram(chatId, text);
 }
@@ -3342,12 +3290,7 @@ module.exports = {
   igTokenDue,
   refreshIgToken,
   // S11c price sheet
-  googleToken,
-  sheetsApi,
-  readSheet,
-  appendAnswerRow,
-  clearAnswerRow,
-  parsePriceSheet,
-  syncPriceSheet,
+  parsePrices,
+  syncPrices,
   priceNames,
 };

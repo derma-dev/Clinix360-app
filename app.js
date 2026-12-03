@@ -1463,7 +1463,7 @@ async function setChatbotMode(mode) {
 // A non-price question the bot couldn't answer (queued by the server,
 // shadow too) → we write the answer → Approve joins the KB as an FAQ
 // tagged learned:<YYYY-MM>. No prices here: they come only from
-// Telegram → the price sheet.
+// Clinix360 and the owner's Telegram answers (P9).
 // ============================================================
 let _kbCandidates = [];
 
@@ -1518,7 +1518,7 @@ function firstPriceIn(text) {
 
 // Fold an approved Q/A into the KB as a learned FAQ (mutates kb in place).
 // Prices never land here (approveKbCandidate refuses them): a KB price would
-// be hidden behind the price sheet anyway (review §4 finding 1).
+// be hidden behind the price list anyway (review §4 finding 1).
 const KB_TAG_STOPWORDS = new Set(['the','and','for','you','your','with','what','how','why','are','is','ka','ki','ke','hai','kya','mein','of','to','in','kitna','kitni','price','cost','charge']);
 
 function applyLearnedKbEntry(kb, question, answer) {
@@ -1539,7 +1539,7 @@ async function approveKbCandidate(id) {
   const answer = (document.querySelector(`.kb-cand[data-id="${id}"] .kb-cand-answer`)?.value || '').trim();
   if (!answer) { showToast('Answer cannot be empty', 'error'); return; }
   // ponytail: any 3–5 digit number counts ("Plot 1200" too); reword the answer if it trips.
-  if (firstPriceIn(answer)) { showToast('Prices go in the price sheet, not here.', 'error'); return; }
+  if (firstPriceIn(answer)) { showToast('Prices come from Clinix360 or the owner’s Telegram answers, not here.', 'error'); return; }
 
   // Read-modify-write on the FRESHEST stored config (another approval may have
   // landed since this page loaded) so entries never clobber each other.
@@ -1568,7 +1568,7 @@ async function discardKbCandidate(id) {
 // ============================================================
 // ACTIVITY (bot_events — review R8)
 // Developer alerts and safety events the server logs (logEvent): bot
-// errors, Instagram token, price sheet, reply limit, failed lead push,
+// errors, Instagram token, price sync, reply limit, failed lead push,
 // emergency / medical / distress handoffs. bot-hourly deletes rows
 // older than 90 days. The badge counts errors + warnings since this
 // browser last opened the tab.
@@ -1832,10 +1832,10 @@ async function reviewVerdict(id, verdict) {
   rerenderDraft(id);
   loadReview();   // the counter
   // A fix to a question the bot couldn't answer → Unanswered questions, unless it holds a
-  // price (prices come only from Telegram → the price sheet).
+  // price (prices come only from Clinix360 and the owner’s Telegram answers).
   let note = verdict === 'good' ? 'Marked good' : 'Fix saved', ok = true;
   if (verdict === 'fix' && r.decision?.reason === 'kb_miss') {
-    if (firstPriceIn(fix)) note += ' (not queued: prices go in the price sheet)';
+    if (firstPriceIn(fix)) note += ' (not queued: prices come from Clinix360 or the owner’s Telegram answers)';
     else note += (ok = await queueReviewFix(r, fix)) ? ' and added to Unanswered questions' : ', but not added to Unanswered questions';
   }
   showToast(note, ok ? 'success' : 'error');
