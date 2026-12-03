@@ -1314,6 +1314,8 @@ const DEFAULT_CHATBOT_CONFIG = {
   handback_phrase: '',               // S12c: a staff message containing this gives the chat back to the bot ('' = off, under 8 chars ignored)
   reply_delay_seconds: 15,           // wait after each customer message; a newer one restarts it → one reply to all
   lead_quiet_hours: 2,               // S2: a chat this long without a message settles → lead push (bot-hourly)
+  followup_first_hours: 6,           // missing phone/location: follow-ups this long after the customer's last message
+  followup_second_hours: 23,         //   (both under 24 h: Instagram's window)
   owner_remind_hours: 2,             // S6: unanswered owner price question → one Telegram reminder
   owner_fallback_hours: 20,          // S6: still unanswered → customer gets canned.owner_no_reply, lead pushed
   alert_email: '',                   // '' = default admin address (server side)
@@ -1361,6 +1363,8 @@ function renderChatbotConfig() {
   set('chatbot-resume-after-hours', cfg.resume_after_hours);
   set('chatbot-handback-phrase', cfg.handback_phrase || '');
   set('chatbot-lead-quiet-hours', cfg.lead_quiet_hours);
+  set('chatbot-followup-first-hours', cfg.followup_first_hours);
+  set('chatbot-followup-second-hours', cfg.followup_second_hours);
   set('chatbot-reply-delay-seconds', cfg.reply_delay_seconds);
   set('chatbot-owner-remind-hours', cfg.owner_remind_hours);
   set('chatbot-owner-fallback-hours', cfg.owner_fallback_hours);
@@ -1412,6 +1416,9 @@ function collectChatbotConfigFromForm() {
     // 0 = reply at once; max 30 so the turn fits the function's 60 s
     reply_delay_seconds: Math.min(30, num('chatbot-reply-delay-seconds', 0, DEFAULT_CHATBOT_CONFIG.reply_delay_seconds)),
     lead_quiet_hours: Math.max(0.05, parseFloat(val('chatbot-lead-quiet-hours')) || DEFAULT_CHATBOT_CONFIG.lead_quiet_hours),
+    // under 24 h: a follow-up must land inside Instagram's reply window
+    followup_first_hours:  Math.min(23.9, num('chatbot-followup-first-hours', 0.05, DEFAULT_CHATBOT_CONFIG.followup_first_hours)),
+    followup_second_hours: Math.min(23.9, num('chatbot-followup-second-hours', 0.05, DEFAULT_CHATBOT_CONFIG.followup_second_hours)),
     owner_remind_hours: Math.max(0.01, parseFloat(val('chatbot-owner-remind-hours')) || DEFAULT_CHATBOT_CONFIG.owner_remind_hours),
     // under 24 h: the fallback message must land inside Instagram's reply window
     owner_fallback_hours: Math.min(23, Math.max(0.01, parseFloat(val('chatbot-owner-fallback-hours')) || DEFAULT_CHATBOT_CONFIG.owner_fallback_hours)),

@@ -4054,6 +4054,96 @@ assert.equal(extractComments({}).length, 0);
     for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'TELEGRAM_BOT_TOKEN', 'CLINIX_API_KEY', 'GEMINI_API_KEY', 'META_ACCESS_TOKEN']) delete process.env[k];
   }
 
+  // ── Follow-ups for a missing number or location (asked 2026-12-01, approved 2026-12-03) ──
+  {
+    const { followupDue, runFollowup } = require('./meta-service');
+    const H = 3600e3, T = Date.parse('2026-12-03T07:30:00Z');
+    const at = (h) => new Date(T + h * H).toISOString();
+    const IN = { direction: 'incoming', message: 'laser price?', created_at: at(0) };
+    const BOT = { direction: 'outgoing', is_bot: true, message: 'Our team will get in touch…', created_at: at(0.01) };
+    const lead = (q, extra = {}) => ({ id: 'F1', bot_active: true, category: 'lead', source: 'instagram', instagram_user_id: 'IG_F',
+                                       branch_id: 'FALLBACK', customer_name: 'Riya', bot_state: { qualification: q, ...extra } });
+    const PHONE = { service: 'LHR FULL BODY P/S', phone: '9876543210' }, PLACE = { service: 'LHR FULL BODY P/S', location: 'Moti Nagar', branch: 'Kirti Nagar' };
+    const due = (l, h, rows = [IN, BOT], cfg) => followupDue(l, rows, T + h * H, cfg);
+
+    // 1st at 6 h (the 7:00 pm run counts for a 1:00:30 pm message), what's missing is asked for.
+    assert.equal(due(lead(PHONE), 5.5), null);
+    assert.deepEqual(due(lead(PHONE), 6 - 1 / 60), { missing: 'location' }, 'the hourly slack');
+    assert.deepEqual(due(lead(PLACE), 6), { missing: 'phone' });
+    // 2nd at 23 h; nothing after 2; the 24 h window closes everything.
+    const one = lead(PHONE, { followups: [at(6)] });
+    assert.equal(due(one, 22), null);
+    assert.deepEqual(due(one, 23), { missing: 'location' });
+    assert.equal(due(lead(PHONE, { followups: [at(6), at(23)] }), 23.5), null, 'no 3rd (dropped 2026-12-02)');
+    assert.equal(due(lead(PLACE, { followups: [at(6)] }), 24), null, 'window closed');
+    // Phone, still no location after the window → give up (random branch); a location without a phone doesn't.
+    assert.equal(due(lead(PHONE, { followups: [at(6), at(23)] }), 24.5), 'give_up');
+    assert.equal(due(lead(PLACE, { followups: [at(6), at(23)] }), 24.5), null);
+    assert.equal(due(lead(PHONE), 24.5), null, 'no follow-up ran → nothing to give up on');
+    // Their reply restarts the count: follow-ups before their latest message don't count.
+    assert.deepEqual(due(lead(PHONE, { followups: [at(-20), at(-1)] }), 6), { missing: 'location' });
+    // Never: both known, neither known, bot off, staff replied, a non-lead, a handoff without a number.
+    assert.equal(due(lead({ ...PHONE, ...PLACE }), 6), null);
+    assert.equal(due(lead({ service: 'X' }), 6), null);
+    assert.equal(due({ ...lead(PHONE), bot_active: false }, 6), null);
+    assert.equal(due(lead(PHONE), 6, [IN, { direction: 'outgoing', is_bot: false, message: 'Hi, staff here', created_at: at(1) }]), null);
+    assert.equal(due({ ...lead(PHONE), category: 'misc' }, 6), null);
+    assert.equal(due(lead(PLACE, { handoff_reason: 'qualified' }), 6), null, 'refused the number');
+    assert.deepEqual(due(lead(PHONE, { handoff_reason: 'qualified' }), 6), { missing: 'location' });
+    // The times come from chatbot_config (a live test can use minutes).
+    const QUICK = { followup_first_hours: 0.2, followup_second_hours: 0.4 };
+    assert.equal(due(lead(PHONE), 0.1, [IN, BOT], { followup_first_hours: 1 }), null);
+    assert.deepEqual(due(lead(PHONE), 0.2, [IN, BOT], QUICK), { missing: 'location' });
+    assert.deepEqual(due(lead(PHONE, { followups: [at(0.2)] }), 0.4, [IN, BOT], QUICK), { missing: 'location' });
+
+    // runFollowup: the model's text goes out, is stored and stamped; a bad text → the fixed line.
+    for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) delete process.env[k];
+    process.env.META_BRANCH_ID = 'FALLBACK'; process.env.META_ACCESS_TOKEN = 'ig'; process.env.GEMINI_API_KEY = 'g';
+    process.env.WHATSAPP_ACCESS_TOKEN = 't'; process.env.WHATSAPP_PHONE_NUMBER_ID = 'PNID';
+    const CFG = { model: 'm', branch_whatsapp: { 'Kirti Nagar': '91222' } };
+    const run = async (l, h, modelText = 'Apni location share karein, taaki hum sabse paas wali branch mein appointment book kar sakein.') => {
+      const st = { sends: [], inserts: [], updates: [], wa: [], gemini: [] };
+      global.fetch = async (url, opts = {}) => {
+        url = String(url);
+        if (url.includes('generativelanguage')) {
+          st.gemini.push(JSON.parse(opts.body));
+          return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ text: modelText, summary: 'Wants laser hair removal.' }) }] } }] }) };
+        }
+        if (url.includes('graph.instagram.com') && opts.method === 'POST') { st.sends.push(JSON.parse(opts.body)); return { ok: true, json: async () => ({ message_id: 'm1' }) }; }
+        if (url.includes('graph.instagram.com')) return { ok: true, json: async () => ({ username: 'riya' }) };   // profile
+        if (url.includes('graph.facebook.com')) { st.wa.push(JSON.parse(opts.body)); return { ok: true, json: async () => ({ messages: [{ id: 'w1' }] }) }; }
+        throw new Error('unexpected fetch ' + url);
+      };
+      const db = { listRecentMessages: async () => [IN, BOT], listBranches: async () => [{ id: 'JPR', name: 'Janakpuri' }, { id: 'KN', name: 'Kirti Nagar' }],
+                   updateLead: async (id, body) => { st.updates.push(body); return []; }, insertMessage: async (row) => { st.inserts.push(row); return [{ id: 'o1' }]; } };
+      st.r = await runFollowup(db, l, CFG, T + h * H);
+      return st;
+    };
+    let st = await run(lead(PHONE), 6);
+    assert.equal(st.r, 'followup');
+    assert.equal(st.sends[0].recipient.id, 'IG_F');
+    assert.equal(st.sends[0].message.text, 'Apni location share karein, taaki hum sabse paas wali branch mein appointment book kar sakein.');
+    assert.match(st.gemini[0].systemInstruction.parts[0].text, /asks only for their location \(their area\)[^]*never greet[^]*No prices, numbers or links/);
+    assert.deepEqual([st.inserts[0].direction, st.inserts[0].is_bot], ['outgoing', true]);
+    assert.deepEqual(st.updates[0].bot_state.followups, [new Date(T + 6 * H).toISOString()]);
+    // a number or a link in the model's text → the fixed line
+    st = await run(lead(PLACE), 6, 'Call us on 98765 43210 to book.');
+    assert.equal(st.sends[0].message.text, 'Could you share your phone number, so our team can book your appointment?');
+    // not due → nothing at all
+    st = await run(lead(PHONE), 3);
+    assert.equal(st.r, null);
+    assert.equal(st.sends.length + st.updates.length, 0);
+    // give up: a random branch with a WhatsApp number (only Kirti Nagar has one), filed there, the lead pushed
+    st = await run(lead(PHONE, { followups: [at(6), at(23)] }), 24.5);
+    assert.equal(st.r, 'give_up');
+    assert.equal(st.sends.length, 0, 'nothing to the customer: the window is closed');
+    assert.deepEqual([st.updates[0].branch_id, st.updates[0].bot_state.qualification.branch, st.updates[0].bot_state.qualification.branch_source],
+                     ['KN', 'Kirti Nagar', 'no_location']);
+    assert.equal(st.wa[0].to, '91222');
+    assert.equal(st.wa[0].template.components[0].parameters[1].text, 'Kirti Nagar (no location given)');
+    for (const k of ['META_BRANCH_ID', 'META_ACCESS_TOKEN', 'GEMINI_API_KEY', 'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID']) delete process.env[k];
+  }
+
   // ── Review R9: the console's Bot review puts each shadow draft under the customer
   // message it answered (app.js is a browser script: its two pure functions are lifted out) ──
   {

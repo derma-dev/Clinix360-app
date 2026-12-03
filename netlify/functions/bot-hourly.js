@@ -9,11 +9,14 @@
 // fallback (owner_fallback_hours, default 20) via runOwnerTimer.
 // S2: a chat with no new message for chatbot_config.lead_quiet_hours (default 2)
 // has settled → pushLead (a no-op when nothing new is due for that lead).
+// Follow-ups (approved 2026-12-03): a chat with a phone but no location (or the reverse) gets
+// follow-ups 6 h and 23 h after the customer's last message (runFollowup); a phone with still
+// no location after 24 h goes to a random branch.
 // Cron: "0 * * * *" (trigger it by hand from the Netlify UI for a quick test)
 // ============================================================
 
 const { schedule } = require('@netlify/functions');
-const { createSupabaseClient, getBotConfig, pushLead, ownerQuestionOpen, runOwnerTimer, syncPrices } = require('./utils/meta-service');
+const { createSupabaseClient, getBotConfig, pushLead, ownerQuestionOpen, runOwnerTimer, runFollowup, syncPrices } = require('./utils/meta-service');
 
 // ponytail: only chats active in the 48 h before they went quiet are checked, so a
 // push that keeps failing gives up after 2 days (we were emailed on the first failure).
@@ -61,6 +64,17 @@ const handler = async () => {
   const timers = [];
   for (const lead of open) timers.push(await runOwnerTimer(db, lead, cfg, now));
   if (open.length) console.log(`[bot-hourly] open owner questions: ${open.length} → ${timers.filter(Boolean).join(', ') || 'none due'}`);
+
+  // Follow-ups, before the quiet push so it reads the state they leave: chats the customer
+  // wrote in within 48 h (the 24 h window + time to give up), bot still on.
+  const wrote = await get(`lead_messages?created_at=gt.${new Date(now - 48 * 3600e3).toISOString()}&direction=in.(in,incoming)&select=lead_id`);
+  const fids = [...new Set(wrote.map(m => m.lead_id))];
+  if (fids.length) {
+    const fleads = await get(`leads?id=in.(${fids.join(',')})&bot_active=eq.true&select=${LEAD_COLS},bot_active`);
+    const done = [];
+    for (const lead of fleads) done.push(await runFollowup(db, lead, cfg, now));
+    console.log(`[bot-hourly] follow-ups: ${done.filter(Boolean).join(', ') || 'none due'}`);
+  }
 
   const quietMs = Number(cfg.lead_quiet_hours ?? 2) * 3600e3;
   // ponytail: PostgREST caps a response at 1000 rows and the id list rides in the
