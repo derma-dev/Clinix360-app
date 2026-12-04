@@ -1841,14 +1841,26 @@ async function callAssistant({ model, kb, priceList, history, inboundText, offer
   });
 
   // A capped loop is cut-off JSON; the second try is usually clean (4 of 5 replays).
+  // A hung call or a 5xx ("high demand") gets one more try too: from Netlify a call can
+  // get no answer at all (live 2026-12-03/04), and a fresh one usually answers in ~2 s.
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-3.5-flash-lite')}:generateContent`,
-      { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body,
-        signal: AbortSignal.timeout(20000) }   // a hang → llm_error's reply, not silence (D13)
-    );
+    const t = Date.now();
+    let res;
+    try {
+      res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || 'gemini-3.5-flash-lite')}:generateContent`,
+        { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body,
+          signal: AbortSignal.timeout(12000) }   // a hang → a retry, then llm_error's reply, not silence (D13)
+      );
+    } catch (e) {
+      console.warn(`[meta-service] Gemini try ${attempt}: ${e.name} after ${Date.now() - t} ms`);
+      if (attempt === 1 && e.name === 'TimeoutError') continue;
+      throw e;
+    }
 
     const data = await res.json().catch(() => ({}));
+    console.log(`[meta-service] Gemini try ${attempt}: ${res.status} in ${Date.now() - t} ms`);
+    if (attempt === 1 && res.status >= 500) continue;
     if (!res.ok) {
       const msg = data?.error?.message || JSON.stringify(data);
       throw new Error(`Gemini call failed: ${res.status} ${msg}`);
@@ -1869,7 +1881,7 @@ async function callAssistant({ model, kb, priceList, history, inboundText, offer
       if (!decision || typeof decision.category !== 'string') throw new Error('Gemini returned an unusable decision');
       return decision;
     } catch (e) {
-      if (attempt === 2) throw e;
+      if (attempt >= 2) throw e;
       console.warn(`[meta-service] unusable Gemini decision (${c?.finishReason}), retrying once:`, e.message);
     }
   }
@@ -3100,7 +3112,8 @@ async function botReply(lead, ev, platform, inboundRow = null) {
     // Asked 2026-12-03: wait reply_delay_seconds after each message. A newer message restarts
     // the wait (its own turn waits again and this one yields), so the customer gets one reply
     // to everything they sent meanwhile: the newest turn's history holds it all. A share,
-    // image or safety-net message doesn't yield (yieldsToBurst). Bounded by the function's 60 s.
+    // image or safety-net message doesn't yield (yieldsToBurst). Runs in meta-webhook-background
+    // (15 min): in the 30 s webhook, wait + a hung Gemini call meant no reply (live 2026-12-04).
     // ponytail: two messages in one webhook payload run one after the other, so the first
     // can't see the second; key the wait on the payload if Meta starts batching DMs.
     const delayMs = Math.min(30, Number(cfg.reply_delay_seconds ?? 0)) * 1000;

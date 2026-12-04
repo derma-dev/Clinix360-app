@@ -756,6 +756,25 @@ assert.equal(extractComments({}).length, 0);
       await assert.rejects(() => callAssistant({ inboundText: 'x' }));
       assert.equal(tries, 2, 'one retry, then llm_error');
 
+      // a hung call (live 2026-12-03/04) or a 5xx gets one more try, and that answer is used
+      for (const first of [async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); },
+                           async () => ({ ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) })]) {
+        tries = 0;
+        global.fetch = async () => ++tries === 1 ? first()
+          : { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"category":"lead","reply":"ok"}' }] } }] }) };
+        assert.deepEqual(await callAssistant({ inboundText: 'x' }), { category: 'lead', reply: 'ok' });
+        assert.equal(tries, 2);
+      }
+      // hung twice → throws (llm_error's line); a 5xx twice → the error, after two tries
+      tries = 0;
+      global.fetch = async () => { tries++; throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); };
+      await assert.rejects(() => callAssistant({ inboundText: 'x' }), /aborted/);
+      assert.equal(tries, 2);
+      tries = 0;
+      global.fetch = async () => { tries++; return { ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) }; };
+      await assert.rejects(() => callAssistant({ inboundText: 'x' }), /Gemini call failed: 503 high demand/);
+      assert.equal(tries, 2);
+
       // a looping field cut off at the token cap (live 2026-11-04) → one retry gets the decision
       const outs = ['{"category":"lead","qualification":{"service":"LYMPH LYMPH LYMPH', '{"category":"lead","reply":"Which branch?"}'];
       const sent = [];

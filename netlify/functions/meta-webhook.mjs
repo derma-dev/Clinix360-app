@@ -5,12 +5,12 @@
 // GET  — Meta webhook verification challenge
 // POST — Incoming message events from Meta
 //
-// Modern (Request/Response) syntax — .mjs because the project is CommonJS —
-// for context.waitUntil: Meta gets its 200 as soon as the signature checks out
-// and the DB writes + bot turn finish after the response. A first-seen shared
-// post took 27 s end to end (offer parse + reply), past Meta's delivery
-// timeout, which then retries. handleWebhook already swallows every per-event
-// error and 200s anyway, so acking early loses nothing a retry would recover.
+// Modern (Request/Response) syntax — .mjs because the project is CommonJS.
+// Meta gets its 200 as soon as the signature checks out; the DB writes + bot
+// turn run in meta-webhook-background. A first-seen shared post took 27 s end
+// to end (offer parse + reply), past Meta's delivery timeout, which then
+// retries. handleWebhook already swallows every per-event error and 200s
+// anyway, so acking early loses nothing a retry would recover.
 // ============================================================
 
 import crypto from 'node:crypto';
@@ -62,9 +62,26 @@ export default async (req, context) => {
       return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    // Ack now, process after the response (still bounded by the 60 s limit).
-    context.waitUntil(handleWebhook(payload).catch(err =>
-      console.error('[meta-webhook] handleWebhook failed:', err.message)));
+    // The work runs in meta-webhook-background (15 min). Here, waitUntil shares this function's
+    // 30 s: the reply delay plus a Gemini call that never answered killed the turn before any
+    // reply (live 2026-12-03/04). Same host, so a staging run stays on staging; it re-checks
+    // Meta's signature on the same body. Inline (as before) only if the handoff surely failed:
+    // a timeout may mean it's running, and a second run would answer twice.
+    const handedOff = await fetch(new URL('/.netlify/functions/meta-webhook-background', req.url), {
+      method: 'POST', body: rawBody, signal: AbortSignal.timeout(5000),
+      headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature },
+    }).then(r => {
+      if (!r.ok) console.error(`[meta-webhook] background handoff got ${r.status}, running inline`);
+      return r.ok;
+    }, e => {
+      if (e.name === 'TimeoutError') return true;
+      console.error('[meta-webhook] background handoff failed, running inline:', e.message);
+      return false;
+    });
+    if (!handedOff) {
+      context.waitUntil(handleWebhook(payload).catch(err =>
+        console.error('[meta-webhook] handleWebhook failed:', err.message)));
+    }
 
     return Response.json({ status: 'ok' });
   }
